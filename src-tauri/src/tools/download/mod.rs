@@ -45,6 +45,9 @@ pub const PROGRESS_MARKER: &str = "MUSICTOOLS_PROGRESS";
 /// Ключи `--progress-template`, разделённые `|`.
 const PROGRESS_TEMPLATE: &str = "[download] MUSICTOOLS_PROGRESS %(progress.status)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s";
 
+/// Сколько фрагментов HLS/DASH качать одновременно (`-N`).
+const CONCURRENT_FRAGMENTS: &str = "8";
+
 // ---------------------------------------------------------------------------
 // Типы
 // ---------------------------------------------------------------------------
@@ -84,6 +87,10 @@ pub struct DownloadParams {
     /// `"1080p"`-стиль для mp4, `"320kbps"`..`"32kbps"` для mp3,
     /// `"16bit"|"24bit"|"32bit"` для wav.
     pub quality: String,
+    /// Куда положить готовый файл. Если не задано, результат остаётся во
+    /// временном каталоге (используется тестами и отладочными запусками).
+    #[serde(default)]
+    pub destination: Option<String>,
 }
 
 /// Данные предпросмотра.
@@ -129,10 +136,26 @@ pub fn parse_bit_depth(quality: &str) -> Option<u32> {
     WAV_DEPTHS.contains(&depth).then_some(depth)
 }
 
-/// Селектор `-f` для mp4 — как в `ui/download_tab.py::update_quality_options`.
+/// Селектор `-f` для mp4.
+///
+/// Протокол `m3u8_native` (HLS/MPEG-TS) исключён: VK отдаёт по нему поток
+/// с крошечным битрейтом, и из-за него yt-dlp выбирал видео «лучше», но
+/// качал медленнее и хуже. Остаются обычные HTTP-фрагменты (DASH), а
+/// если их нет — любой доступный формат.
 pub fn mp4_selector(height: u32) -> String {
-    format!("bestvideo[height<={height}]+bestaudio/best[height<={height}]")
+    format!(
+        "bestvideo[height<={height}][protocol!=m3u8_native]+bestaudio[protocol!=m3u8_native]\
+         /bestvideo[height<={height}][protocol!=m3u8_native]+bestaudio\
+         /best[height<={height}][protocol!=m3u8_native]\
+         /bestvideo[height<={height}]+bestaudio/best[height<={height}]"
+    )
 }
+
+/// Селектор `-f` для звука: кодек не перекодируется (mp3/wav досжимает ffmpeg).
+///
+/// m3u8-аудио исключено по той же причине, что и в [`mp4_selector`]: на VK
+/// поток с заявленным «high» качеством качается вдвое медленнее обычного.
+pub const AUDIO_SELECTOR: &str = "bestaudio[protocol!=m3u8_native]/bestaudio/best";
 
 fn ytdlp(url: &str, sidecar_res: &ResolvedSidecar, extra: Vec<String>) -> CommandSpec {
     sidecar_res.command().args(extra).arg(url)
@@ -150,6 +173,10 @@ pub fn build_download_args(
         "--newline".into(),
         "--no-playlist".into(),
         "--no-warnings".into(),
+        // Фрагменты HLS/DASH качаются параллельно: на VK и YouTube это
+        // кратно сокращает время загрузки.
+        "-N".into(),
+        CONCURRENT_FRAGMENTS.to_owned(),
         "--progress-template".into(),
         PROGRESS_TEMPLATE.into(),
     ];
@@ -167,7 +194,7 @@ pub fn build_download_args(
             extra.extend(["--merge-output-format".into(), "mp4".into()]);
         }
         DownloadFormat::Mp3 | DownloadFormat::Wav => {
-            extra.extend(["-f".into(), "bestaudio/best".into()]);
+            extra.extend(["-f".into(), AUDIO_SELECTOR.to_owned()]);
         }
     }
 
@@ -593,7 +620,6 @@ fn locate_any_media(dir: &Path) -> Option<PathBuf> {
 enum Stage {
     Download,
     Extract,
-    Save,
 }
 
 impl Stage {
@@ -601,7 +627,6 @@ impl Stage {
         match self {
             Stage::Download => (0, 90),
             Stage::Extract => (10, 95),
-            Stage::Save => (0, 100),
         }
     }
 
@@ -630,22 +655,123 @@ fn report(ctx: &JobContext, stage: Stage, local: u8) {
     ctx.progress(stage.to_overall(local));
 }
 
-/// Полный проход: скачивание, извлечение звука, возврат пути и размера.
+/// Полный проход: скачивание, извлечение звука, перенос в выбранное место.
 async fn execute(ctx: &JobContext, params: &DownloadParams) -> JobResult<DownloadResult> {
     let url = validate_url(&params.url)?.to_owned();
     let quality = normalize_quality(params.format, &params.quality)?;
+
+    let destination = params
+        .destination
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
 
     let temp_dir = create_temp_dir().map_err(|e| {
         JobError::Failed(format!("Не удалось создать временный каталог: {e}"))
     })?;
 
     let outcome = execute_in(ctx, params, &url, &quality, &temp_dir).await;
-    // При успехе каталог остаётся: файл копируется по команде `save_result`.
-    // При ошибке или отмене его нужно убрать сразу.
-    if outcome.is_err() {
-        remove_dir_quietly(&temp_dir);
-    }
+
+    let outcome = match outcome {
+        Ok(mut result) => match destination {
+            Some(target) => match copy_to_destination(ctx, Path::new(&result.path), &target).await {
+                Ok(path) => {
+                    result.path = path.display().to_string();
+                    Ok(result)
+                }
+                Err(error) => Err(error),
+            },
+            None => Ok(result),
+        },
+        Err(error) => Err(error),
+    };
+
+    // Временный каталог больше не нужен: при успехе файл уже перенесён
+    // в выбранное место, при ошибке в нём остаётся только мусор.
+    remove_dir_quietly(&temp_dir);
     outcome
+}
+
+/// Перемещает готовый файл в выбранное место, не перезатирая существующие.
+///
+/// Перемещение внутри одного тома — мгновенное переименование; на другой том
+/// (или при сохранении по требованию) — копирование с прогрессом.
+async fn copy_to_destination(
+    ctx: &JobContext,
+    source: &Path,
+    target: &Path,
+) -> JobResult<PathBuf> {
+    ctx.check_cancel()?;
+
+    let final_path = if target.exists() {
+        unique_path(target)
+    } else {
+        target.to_owned()
+    };
+
+    if let Some(parent) = final_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| {
+                JobError::Failed(format!("Не удалось создать папку {}: {e}", parent.display()))
+            })?;
+        }
+    }
+
+    ctx.status(format!("Сохранение: {}", final_path.display()));
+
+    match fs::rename(source, &final_path) {
+        Ok(()) => {
+            ctx.progress(100);
+            log::info!("файл перемещён: {}", final_path.display());
+            return Ok(final_path);
+        }
+        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {}
+        Err(error) => {
+            return Err(JobError::Failed(format!(
+                "Не удалось сохранить файл в {}: {error}",
+                final_path.display()
+            )));
+        }
+    }
+
+    match tokio::fs::copy(source, &final_path).await {
+        Ok(written) => {
+            let _ = fs::remove_file(source);
+            ctx.progress(100);
+            log::info!("файл скопирован: {} ({written} байт)", final_path.display());
+            Ok(final_path)
+        }
+        Err(error) => {
+            let _ = fs::remove_file(&final_path);
+            Err(JobError::Failed(format!(
+                "Не удалось сохранить файл в {}: {error}",
+                final_path.display()
+            )))
+        }
+    }
+}
+
+/// Ближайшее свободное имя: `name (1).ext`, `name (2).ext` и так далее.
+fn unique_path(target: &Path) -> PathBuf {
+    let dir = target.parent().map(Path::to_path_buf).unwrap_or_default();
+    let stem = target
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "файл".to_owned());
+    let ext = target.extension().map(|e| e.to_string_lossy().into_owned());
+
+    for counter in 1..1000u32 {
+        let name = match &ext {
+            Some(ext) => format!("{stem} ({counter}).{ext}"),
+            None => format!("{stem} ({counter})"),
+        };
+        let candidate = dir.join(name);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    target.to_owned()
 }
 
 async fn execute_in(
@@ -731,7 +857,14 @@ async fn execute_in(
             sanitize_file_stem(&stem),
             params.format.code()
         ));
-        extract_audio(ctx, &ffmpeg_path, &input, &output, audio, quality).await?;
+
+        // Для mp3 прямой путь убирает лишнюю промежуточную запись: ffmpeg
+        // берёт только звук, а видео отбрасывается без сохранения на диск.
+        if audio == AudioFormat::Mp3 {
+            extract_audio_direct(ctx, &ffmpeg_path, &input, &output, quality).await?;
+        } else {
+            extract_audio(ctx, &ffmpeg_path, &input, &output, audio, quality).await?;
+        }
 
         remove_dir_quietly_input(&input);
         input = output;
@@ -792,6 +925,16 @@ async fn extract_audio(
     quality: &str,
 ) -> JobResult<()> {
     let args = build_audio_extract_args(ffmpeg, input, output, format, quality)?;
+    run_ffmpeg_extract(ctx, args, output, format).await
+}
+
+/// Общий запуск ffmpeg с прогрессом, отменой и уборкой недописанного файла.
+async fn run_ffmpeg_extract(
+    ctx: &JobContext,
+    args: Vec<String>,
+    output: &Path,
+    format: AudioFormat,
+) -> JobResult<()> {
     let mut program = args.into_iter();
     let Some(bin) = program.next() else {
         return Err(JobError::Failed("пустая команда ffmpeg".to_owned()));
@@ -832,6 +975,7 @@ async fn extract_audio(
             _ = tokio::time::sleep(Duration::from_millis(100)) => {
                 if ctx.is_cancelled() {
                     running.kill_tree().await;
+                    let _ = fs::remove_file(output);
                     log::info!("извлечение звука отменено");
                     return Err(JobError::Cancelled);
                 }
@@ -849,102 +993,49 @@ async fn extract_audio(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Сохранение результата
-// ---------------------------------------------------------------------------
-
-/// Копирует готовый файл в выбранное место; коллизии решаются через
-/// `name (1).ext`. Прогресс идёт событиями того же задания.
-pub async fn save_result(ctx: &JobContext, job_id: u64, source: &Path, destination: &str) -> JobResult<String> {
-    let metadata = fs::metadata(source)
-        .map_err(|e| JobError::Failed(format!("Файл результата недоступен: {e}")))?;
-    let total = metadata.len();
-
-    let target_dir = Path::new(destination)
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(|p| p.to_owned())
-        .unwrap_or_else(std::env::temp_dir);
-    if !target_dir.is_dir() {
-        return Err(JobError::Failed(format!("Каталог не существует: {}", target_dir.display())));
-    }
-
-    let requested = Path::new(destination)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| JobError::Failed(format!("Некорректный путь сохранения: {destination}")))?;
-
-    let fallback_stem = sanitize_file_stem(&format!("result-{job_id}"));
-    let fallback_ext = source.extension().and_then(|e| e.to_str()).unwrap_or("bin");
-    let (target, _file_name) = resolve_save_target(&target_dir, requested, &fallback_stem, fallback_ext);
-    log::info!("сохранение задания {job_id}: {} -> {}", source.display(), target.display());
-
-    copy_with_progress(ctx, source, &target, total).await?;
-    remove_staging_dir(source);
-    Ok(target.display().to_string())
+/// Прямое извлечение mp3 из скачанного формата.
+///
+/// Отличие от [`extract_audio`] только в аргументах: yt-dlp кладёт звук в
+/// промежуточный m4a/webm, а ffmpeg перекодирует его в mp3 одним проходом.
+async fn extract_audio_direct(
+    ctx: &JobContext,
+    ffmpeg: &Path,
+    input: &Path,
+    output: &Path,
+    quality: &str,
+) -> JobResult<()> {
+    let args = build_direct_mp3_args(ffmpeg, input, output, quality);
+    run_ffmpeg_extract(ctx, args, output, AudioFormat::Mp3).await
 }
 
-/// Удаляет временный каталог скачивания после успешного сохранения.
-fn remove_staging_dir(source: &Path) {
-    let Some(parent) = source.parent() else { return };
-    let Some(name) = parent.file_name().and_then(|n| n.to_str()) else { return };
-    if name.starts_with("video_download_") {
-        remove_dir_quietly(parent);
-    }
-}
-
-async fn copy_with_progress(ctx: &JobContext, source: &Path, target: &Path, total: u64) -> JobResult<()> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    ctx.status(format!("Сохранение: {}", target.display()));
-    ctx.progress(0);
-
-    let mut input = tokio::fs::File::open(source)
-        .await
-        .map_err(|e| JobError::Failed(format!("Не удалось открыть {source:?}: {e}")))?;
-    let mut output = tokio::fs::File::create(target)
-        .await
-        .map_err(|e| JobError::Failed(format!("Не удалось создать {target:?}: {e}")))?;
-
-    let mut buffer = vec![0u8; 256 * 1024];
-    let mut written: u64 = 0;
-    let mut last_percent: u8 = 0;
-
-    loop {
-        if ctx.is_cancelled() {
-            drop(output);
-            let _ = tokio::fs::remove_file(target).await;
-            return Err(JobError::Cancelled);
-        }
-
-        let read = input
-            .read(&mut buffer)
-            .await
-            .map_err(|e| JobError::Failed(format!("Ошибка чтения: {e}")))?;
-        if read == 0 {
-            break;
-        }
-        output
-            .write_all(&buffer[..read])
-            .await
-            .map_err(|e| JobError::Failed(format!("Ошибка записи: {e}")))?;
-        written += read as u64;
-
-        if total > 0 {
-            let percent = ((written.saturating_mul(100)) / total).min(99) as u8;
-            if percent > last_percent {
-                last_percent = percent;
-                report(ctx, Stage::Save, percent);
-            }
-        }
-    }
-
-    output
-        .flush()
-        .await
-        .map_err(|e| JobError::Failed(format!("Ошибка записи: {e}")))?;
-    report(ctx, Stage::Save, 100);
-    Ok(())
+/// Аргументы ffmpeg для mp3: как [`build_conversion_args`], плюс `-vn` и
+/// показ прогресса. `-nostdin` обязателен: без него ffmpeg читает консоль
+/// и останавливается, когда она недоступна.
+pub fn build_direct_mp3_args(
+    ffmpeg: &Path,
+    input: &Path,
+    output: &Path,
+    quality: &str,
+) -> Vec<String> {
+    let mut args = vec![
+        ffmpeg.display().to_string(),
+        "-nostdin".to_owned(),
+        "-hide_banner".to_owned(),
+        "-progress".to_owned(),
+        "pipe:1".to_owned(),
+        "-nostats".to_owned(),
+        "-i".to_owned(),
+        input.display().to_string(),
+        "-vn".to_owned(),
+        "-acodec".to_owned(),
+        "libmp3lame".to_owned(),
+        "-b:a".to_owned(),
+        format!("{quality}k"),
+        "-y".to_owned(),
+        output.display().to_string(),
+    ];
+    args.shrink_to_fit();
+    args
 }
 
 #[cfg(test)]
@@ -966,11 +1057,19 @@ mod tests {
             println!("заголовок: {:?}, высоты: {:?}", info.title, info.heights);
             assert!(!info.title.trim().is_empty());
 
+            let destination = std::env::temp_dir()
+                .join(format!("music_tools_test_download.{}", format.code()));
+            let destination_str = destination.display().to_string();
             let (tx, _rx) = tokio::sync::broadcast::channel(64);
             let ctx = crate::jobs::JobContext::for_test("download", tx);
             let outcome = run_job(
                 &ctx,
-                DownloadParams { url: url.clone(), format, quality: quality.to_owned() },
+                DownloadParams {
+                    url: url.clone(),
+                    format,
+                    quality: quality.to_owned(),
+                    destination: Some(destination_str),
+                },
             )
             .await;
 
@@ -981,6 +1080,7 @@ mod tests {
 
             let file = std::path::Path::new(&path);
             assert!(file.is_file(), "нет файла {path}");
+            assert_eq!(file, destination.as_path(), "файл должен лежать в выбранном месте");
             let size = std::fs::metadata(file).expect("метаданные").len();
             assert!(size > 10_000, "файл слишком мал: {size} байт");
             assert_eq!(
@@ -989,6 +1089,7 @@ mod tests {
                 "неверное расширение результата"
             );
             println!("скачано: {path} ({size} байт)");
+            let _ = std::fs::remove_file(file);
             path
         })
     }
@@ -1004,6 +1105,57 @@ mod tests {
     #[ignore = "обращается к сети, запускается вручную"]
     fn download_real_url_mp4() {
         download_real(DownloadFormat::Mp4, "720p");
+    }
+
+    #[test]
+    fn mp4_selector_avoids_hls_and_keeps_fallback() {
+        let selector = mp4_selector(720);
+        assert!(selector.starts_with("bestvideo[height<=720][protocol!=m3u8_native]"));
+        assert!(selector.contains("/best[height<=720]"), "нужен запасной вариант");
+        assert!(selector.ends_with("/bestvideo[height<=720]+bestaudio/best[height<=720]"));
+    }
+
+    #[test]
+    fn audio_selector_avoids_hls() {
+        assert!(AUDIO_SELECTOR.starts_with("bestaudio[protocol!=m3u8_native]"));
+        assert!(AUDIO_SELECTOR.ends_with("/bestaudio/best"));
+    }
+
+    #[test]
+    fn download_args_request_parallel_fragments() {
+        let resolved = ResolvedSidecar {
+            name: SidecarName::YtDlp,
+            source: sidecar::SidecarSource::Path,
+            program: sidecar::Program::Executable(PathBuf::from("yt-dlp.exe")),
+        };
+        let spec = build_download_args(
+            &resolved,
+            "https://example.com/v/1",
+            r"C:\tmp\%(title)s.%(ext)s",
+            DownloadFormat::Mp3,
+            "192kbps",
+        )
+        .expect("аргументы");
+        let args = spec.arguments();
+        let n = args.iter().position(|a| a == "-N").expect("нет -N");
+        assert_eq!(args[n + 1], CONCURRENT_FRAGMENTS);
+        let selector = args.iter().position(|a| a == "-f").expect("нет -f");
+        assert_eq!(args[selector + 1], AUDIO_SELECTOR);
+        assert_eq!(args.last().map(String::as_str), Some("https://example.com/v/1"));
+    }
+
+    #[test]
+    fn unique_path_adds_counter() {
+        let dir = std::env::temp_dir().join(format!("music_tools_unique_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let target = dir.join("песня.mp3");
+        std::fs::write(&target, b"1").expect("создать файл");
+        let first = unique_path(&target);
+        assert_eq!(first.file_name().and_then(|n| n.to_str()), Some("песня (1).mp3"));
+        std::fs::write(&first, b"2").expect("создать файл");
+        let second = unique_path(&target);
+        assert_eq!(second.file_name().and_then(|n| n.to_str()), Some("песня (2).mp3"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

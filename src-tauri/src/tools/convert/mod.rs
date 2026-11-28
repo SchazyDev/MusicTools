@@ -83,6 +83,10 @@ pub struct ConvertParams {
     pub format: ConvertFormat,
     /// `"320"` для mp3/ogg, `"24"` для wav, `"24:8"` для flac.
     pub quality: String,
+    /// Куда сложить готовые файлы. Если не задано, они остаются во
+    /// временном каталоге (тесты и отладочные запуски).
+    #[serde(default)]
+    pub destination: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -176,8 +180,7 @@ pub fn validated_files(files: &[String]) -> JobResult<Vec<PathBuf>> {
 pub async fn run_job(ctx: &JobContext, params: ConvertParams) -> JobOutcome {
     match execute(ctx, &params).await {
         Ok(dir) => {
-            let message = format!("Файлы сконвертированы: {dir}");
-            JobOutcome::ok_with_path(message, dir)
+            let message = format!("Файлы сконвертированы: {dir}");            JobOutcome::ok_with_path(message, dir)
         }
         Err(JobError::Cancelled) => JobOutcome::Canceled,
         Err(JobError::Failed(message)) => JobOutcome::failed(message),
@@ -187,6 +190,21 @@ pub async fn run_job(ctx: &JobContext, params: ConvertParams) -> JobOutcome {
 async fn execute(ctx: &JobContext, params: &ConvertParams) -> JobResult<String> {
     let files = validated_files(&params.files)?;
     let quality = normalize_quality(params.format, &params.quality)?;
+
+    let destination = params
+        .destination
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    if let Some(dir) = &destination {
+        if !dir.is_dir() {
+            return Err(JobError::Failed(format!(
+                "Каталог не существует: {}",
+                dir.display()
+            )));
+        }
+    }
 
     let ffmpeg = sidecar::resolve(SidecarName::Ffmpeg).map_err(|e| JobError::Failed(e.to_string()))?;
     let ffmpeg_path = executable_path(&ffmpeg).ok_or_else(|| {
@@ -200,9 +218,16 @@ async fn execute(ctx: &JobContext, params: &ConvertParams) -> JobResult<String> 
     let temp_dir = create_temp_dir()
         .map_err(|e| JobError::Failed(format!("Не удалось создать временный каталог: {e}")))?;
 
-    match convert_all(ctx, params.format, &quality, &ffmpeg_path, &files, &temp_dir).await {
-        Ok(()) => Ok(temp_dir.display().to_string()),
-        Err(error) => {
+    let outcome = convert_all(ctx, params.format, &quality, &ffmpeg_path, &files, &temp_dir).await;
+
+    match (outcome, destination) {
+        (Ok(()), Some(dir)) => {
+            save_results(ctx, &temp_dir, &dir.display().to_string())
+                .await
+                .map(|_| dir.display().to_string())
+        }
+        (Ok(()), None) => Ok(temp_dir.display().to_string()),
+        (Err(error), _) => {
             remove_dir_quietly(&temp_dir);
             Err(error)
         }
@@ -373,12 +398,28 @@ pub async fn save_results(
         let (target, _) = resolve_save_target(target_dir, name, "audio", "mp3");
         ctx.status(format!("Сохранение: {}", target.display()));
 
-        copy_file(ctx, source, &target).await?;
+        move_or_copy(ctx, source, &target).await?;
         ctx.progress(((index + 1) * 100 / total) as u8);
     }
 
     remove_dir_quietly(source_dir);
     Ok(target_dir.display().to_string())
+}
+
+/// Перемещает файл; на другом томе — копирует и удаляет исходник.
+async fn move_or_copy(ctx: &JobContext, source: &Path, target: &Path) -> JobResult<()> {
+    match fs::rename(source, target) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
+            copy_file(ctx, source, target).await?;
+            let _ = fs::remove_file(source);
+            Ok(())
+        }
+        Err(error) => Err(JobError::Failed(format!(
+            "Не удалось сохранить {}: {error}",
+            source.display()
+        ))),
+    }
 }
 
 async fn copy_file(ctx: &JobContext, source: &Path, target: &Path) -> JobResult<()> {
@@ -484,6 +525,7 @@ mod tests {
                     files: vec![clip.display().to_string()],
                     format: ConvertFormat::Wav,
                     quality: "16".to_owned(),
+                    destination: None,
                 },
             )
             .await;

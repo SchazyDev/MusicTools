@@ -32,7 +32,6 @@
   let previewError = $state("");
 
   let downloadJob = $state<number | null>(null);
-  let saveJob = $state<number | null>(null);
   let percent = $state(0);
   let status = $state("");
   let errorText = $state("");
@@ -111,12 +110,37 @@
     errorText = "";
     successText = "";
     percent = 0;
+
+    // Пользователь выбирает место до старта: загрузка сразу пишет результат
+    // туда, и после скачивания ничего не нужно ждать.
+    let destination: string | null = null;
+    try {
+      destination = await save({
+        title: "Сохранить файл",
+        defaultPath: suggestedName(),
+        filters: [
+          {
+            name: format === "mp4" ? "Видео" : "Аудио",
+            extensions: [fileExtension()],
+          },
+        ],
+      });
+    } catch (error) {
+      errorText = describeError(error);
+      return;
+    }
+    if (!destination) {
+      status = "";
+      return;
+    }
+
     status = "Подготовка...";
     try {
       downloadJob = await commands.downloadStart({
         url: url.trim(),
         format,
         quality,
+        destination,
       });
     } catch (error) {
       status = "";
@@ -124,25 +148,22 @@
     }
   }
 
+  /** Имя по умолчанию: название ролика, очищенное от запрещённых символов. */
+  function suggestedName(): string {
+    const source = (preview?.title ?? "видео").trim() || "видео";
+    const clean = source.replace(/[\\/:*?"<>|]/g, " ").replace(/\s+/g, " ").trim();
+    const stem = clean.slice(0, 120) || "видео";
+    return `${stem}.${fileExtension()}`;
+  }
+
+  function fileExtension(): string {
+    return format;
+  }
+
   async function cancel(): Promise<void> {
     if (downloadJob === null) return;
     try {
       await commands.cancelJob(downloadJob);
-    } catch (error) {
-      errorText = describeError(error);
-    }
-  }
-
-  async function offerSave(path: string): Promise<void> {
-    const name = path.split(/[\\/]/).pop() ?? "audio";
-    try {
-      const destination = await save({ title: "Сохранить файл", defaultPath: name });
-      if (!destination) {
-        successText = `Файл готов: ${path}`;
-        return;
-      }
-      status = "Сохранение...";
-      saveJob = await commands.saveResult(path, destination);
     } catch (error) {
       errorText = describeError(error);
     }
@@ -160,8 +181,8 @@
         case "ok":
           downloadJob = null;
           percent = 100;
-          status = event.message;
-          if (event.path) void offerSave(event.path);
+          status = "";
+          successText = event.message;
           break;
         case "canceled":
           downloadJob = null;
@@ -176,32 +197,6 @@
           break;
       }
       return;
-    }
-
-    if (saveJob !== null && event.job_id === saveJob && event.kind === "save") {
-      switch (event.state) {
-        case "progress":
-          percent = event.percent;
-          break;
-        case "status":
-          status = event.message;
-          break;
-        case "ok":
-          saveJob = null;
-          percent = 100;
-          status = "";
-          successText = event.message;
-          break;
-        case "canceled":
-          saveJob = null;
-          status = "Сохранение отменено.";
-          break;
-        case "failed":
-          saveJob = null;
-          status = "";
-          errorText = event.message;
-          break;
-      }
     }
   }
 

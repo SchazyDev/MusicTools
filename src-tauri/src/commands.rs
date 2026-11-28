@@ -147,33 +147,6 @@ pub async fn download_start(
     Ok(id)
 }
 
-/// Копирует готовый файл в выбранное пользователем место.
-///
-/// `source_path` берётся из поля `path` события `ok`; коллизии решаются
-/// добавлением ` (1)` к имени. Прогресс идёт событиями нового задания.
-#[tauri::command]
-pub async fn save_result(
-    state: State<'_, AppState>,
-    source_path: String,
-    destination_path: String,
-) -> IpcResult<u64> {
-    let source = std::path::PathBuf::from(source_path);
-    let id = state.jobs.spawn("save", move |ctx| {
-        Box::pin(async move {
-            let job_id = ctx.job_id();
-            match crate::tools::download::save_result(&ctx, job_id, &source, &destination_path).await
-            {
-                Ok(path) => {
-                    JobOutcome::ok_with_path(format!("Файл сохранён: {path}"), path)
-                }
-                Err(JobError::Cancelled) => JobOutcome::Canceled,
-                Err(JobError::Failed(message)) => JobOutcome::failed(message),
-            }
-        })
-    });
-    Ok(id)
-}
-
 // ---------------------------------------------------------------------------
 // Конвертация
 // ---------------------------------------------------------------------------
@@ -186,28 +159,6 @@ pub async fn convert_start(
 ) -> IpcResult<u64> {
     let id = state.jobs.spawn("convert", move |ctx| {
         Box::pin(async move { crate::tools::convert::run_job(&ctx, params).await })
-    });
-    Ok(id)
-}
-
-/// Копирует готовые файлы в выбранную папку, возвращает `job_id`.
-#[tauri::command]
-pub async fn save_convert_result(
-    state: State<'_, AppState>,
-    source_dir: String,
-    destination_dir: String,
-) -> IpcResult<u64> {
-    let source = std::path::PathBuf::from(source_dir);
-    let id = state.jobs.spawn("convert_save", move |ctx| {
-        Box::pin(async move {
-            match crate::tools::convert::save_results(&ctx, &source, &destination_dir).await {
-                Ok(dir) => {
-                    JobOutcome::ok_with_path(format!("Файлы сохранены: {dir}"), dir)
-                }
-                Err(JobError::Cancelled) => JobOutcome::Canceled,
-                Err(JobError::Failed(message)) => JobOutcome::failed(message),
-            }
-        })
     });
     Ok(id)
 }

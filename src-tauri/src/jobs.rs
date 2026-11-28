@@ -209,7 +209,9 @@ impl JobContext {
     }
 
     /// Контекст без реестра: для тестов, которые проверяют само тело задания.
-    #[cfg(test)]
+    ///
+    /// Доступен и интеграционным тестам: скачивание проверяется вручную
+    /// на живом сайте (см. `tests/download_manual.rs`).
     pub fn for_test(
         kind: &str,
         tx: broadcast::Sender<JobEventEnvelope>,

@@ -292,10 +292,8 @@ pub struct ToolDescriptor {
 | `show_main_window` | — | — | показать окно из трея |
 | `open_log_file` | — | — | открыть журнал в проводнике |
 | `download_preview` | `url: string` | `PreviewInfo` | заголовок, миниатюра, доступные высоты |
-| `download_start` | `params: DownloadParams` | `number` | запуск скачивания, возвращает `job_id` |
-| `save_result` | `sourcePath`, `destinationPath` | `number` | копирование результата с защитой от перезаписи |
-| `convert_start` | `params: ConvertParams` | `number` | конвертация очереди файлов |
-| `save_convert_result` | `sourceDir`, `destinationDir` | `number` | копирование готовых файлов в папку |
+| `download_start` | `params: DownloadParams` | `number` | запуск скачивания сразу в выбранное место |
+| `convert_start` | `params: ConvertParams` | `number` | конвертация очереди файлов в выбранную папку |
 | `check_updates` | — | `UpdateInfo \| null` | проверка обновлений для канала из настроек |
 | `start_update` | `info: UpdateInfo` | `number` | загрузка, проверка SHA-256 и отложенная установка |
 | `sidecars_status` | — | `SidecarStatus[]` | найденные `yt-dlp` и `ffmpeg`: путь и источник |
@@ -449,11 +447,13 @@ ensure_ascii=False)`. Проверка fail-closed для `stable`.
 Фаза 1 — скачивание (сделано): `tools/sidecar` (поиск программ, запуск,
 stderr, отмена, kill-tree), `tools/download` (предпросмотр, форматы
 mp4/mp3/wav, битрейты, глубины, безопасное имя файла, сохранение через
-`name (1).ext`), вкладка «Скачивание».
+`name (1).ext`), вкладка «Скачивание». Место выбирается до старта, и
+yt-dlp сразу пишет результат туда; HLS-потоки (`m3u8_native`) исключены из
+селекторов, фрагменты качаются параллельно (`-N 8`).
 
 Фаза 2 — конвертация (сделано): `tools/convert` (очередь файлов, матрица
 качества, прогресс по файлам и внутри файла, отмена с очисткой временных
-файлов, копирование в папку), вкладка «Конвертация» с перетаскиванием.
+файлов, перенос в выбранную папку), вкладка «Конвертация» с перетаскиванием.
 
 Фаза 3 — обновление (сделано): `update` (проверка манифеста, подпись
 Ed25519, SHA-256, скачивание, отложенная установка с откатом),

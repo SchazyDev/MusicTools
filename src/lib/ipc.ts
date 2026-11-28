@@ -74,6 +74,8 @@ export interface DownloadParams {
   url: string;
   format: DownloadFormat;
   quality: string;
+  /** Куда сразу сохранить готовый файл. */
+  destination?: string | null;
 }
 
 /** `PreviewInfo`: заголовок, миниатюра и доступные высоты кадра. */
@@ -100,6 +102,8 @@ export interface ConvertParams {
   files: string[];
   format: ConvertFormat;
   quality: string;
+  /** Куда сразу сложить готовые файлы. */
+  destination?: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -158,15 +162,9 @@ export const commands = {
   /** Запускает скачивание, возвращает job_id. */
   downloadStart: (params: DownloadParams): Promise<number> =>
     invoke<number>("download_start", { params }),
-  /** Копирует готовый файл в выбранное место, возвращает job_id. */
-  saveResult: (sourcePath: string, destinationPath: string): Promise<number> =>
-    invoke<number>("save_result", { sourcePath, destinationPath }),
   /** Запускает конвертацию очереди файлов, возвращает job_id. */
   convertStart: (params: ConvertParams): Promise<number> =>
     invoke<number>("convert_start", { params }),
-  /** Копирует готовые файлы в папку, возвращает job_id. */
-  saveConvertResult: (sourceDir: string, destinationDir: string): Promise<number> =>
-    invoke<number>("save_convert_result", { sourceDir, destinationDir }),
   /** Проверяет обновления; `null` — новой версии нет или сеть недоступна. */
   checkUpdates: (): Promise<UpdateInfo | null> => invoke<UpdateInfo | null>("check_updates"),
   /** Скачивает обновление и запускает перезапуск, возвращает job_id. */

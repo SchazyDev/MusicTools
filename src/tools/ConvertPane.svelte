@@ -41,7 +41,6 @@
   let quality = $state("320");
 
   let jobId = $state<number | null>(null);
-  let saveJobId = $state<number | null>(null);
   let percent = $state(0);
   let status = $state("");
   let errorText = $state("");
@@ -58,7 +57,7 @@
         ? "Разрядность"
         : "Разрядность и сжатие",
   );
-  const busy = $derived(jobId !== null || saveJobId !== null);
+  const busy = $derived(jobId !== null);
 
   function optionsFor(next: ConvertFormat): Option[] {
     if (next === "mp3") {
@@ -150,9 +149,29 @@
     errorText = "";
     successText = "";
     percent = 0;
+
+    // Папку выбираем до старта: файлы сразу пишутся туда, и после
+    // конвертации ничего копировать не нужно.
+    let destination: string | null = null;
+    try {
+      const chosen = await open({
+        title: "Выберите папку для файлов",
+        directory: true,
+        multiple: false,
+      });
+      destination = chosen && !Array.isArray(chosen) ? chosen : null;
+    } catch (error) {
+      errorText = describeError(error);
+      return;
+    }
+    if (!destination) {
+      status = "";
+      return;
+    }
+
     status = "Подготовка...";
     try {
-      jobId = await commands.convertStart({ files, format, quality });
+      jobId = await commands.convertStart({ files, format, quality, destination });
     } catch (error) {
       status = "";
       errorText = describeError(error);
@@ -160,28 +179,10 @@
   }
 
   async function cancel(): Promise<void> {
-    const active = jobId ?? saveJobId;
+    const active = jobId;
     if (active === null) return;
     try {
       await commands.cancelJob(active);
-    } catch (error) {
-      errorText = describeError(error);
-    }
-  }
-
-  async function offerSave(directory: string): Promise<void> {
-    try {
-      const destination = await open({
-        title: "Выберите папку для файлов",
-        directory: true,
-        multiple: false,
-      });
-      if (!destination || Array.isArray(destination)) {
-        successText = `Файлы готовы: ${directory}`;
-        return;
-      }
-      status = "Сохранение...";
-      saveJobId = await commands.saveConvertResult(directory, destination);
     } catch (error) {
       errorText = describeError(error);
     }
@@ -199,8 +200,8 @@
         case "ok":
           jobId = null;
           percent = 100;
-          status = event.message;
-          if (event.path) void offerSave(event.path);
+          status = "";
+          successText = event.message;
           break;
         case "canceled":
           jobId = null;
@@ -215,32 +216,6 @@
           break;
       }
       return;
-    }
-
-    if (saveJobId !== null && event.job_id === saveJobId && event.kind === "convert_save") {
-      switch (event.state) {
-        case "progress":
-          percent = event.percent;
-          break;
-        case "status":
-          status = event.message;
-          break;
-        case "ok":
-          saveJobId = null;
-          percent = 100;
-          status = "";
-          successText = event.message;
-          break;
-        case "canceled":
-          saveJobId = null;
-          status = "Сохранение отменено.";
-          break;
-        case "failed":
-          saveJobId = null;
-          status = "";
-          errorText = event.message;
-          break;
-      }
     }
   }
 
