@@ -21,25 +21,46 @@
 
 Git LFS не нужен: тяжёлые бинарники в репозитории не хранятся.
 
-## Сайдкары
+## Движок и сайдкары
 
-`yt-dlp.exe` и `ffmpeg.exe` в git не попадают (`.gitignore`) и
-подготавливаются скриптом:
+Скачивание и конвертация выполняются Python-движком: Rust-оболочка запускает
+`utils/sidecar.py` встроенным Python и обменивается с ним строками JSON.
+Движок переиспользует код `core/` из PyQt-версии, поэтому в релиз кладутся его
+файлы, `yt-dlp` с зависимостями и `ffmpeg.exe`.
 
 ```powershell
-python scripts/prepare_sidecars.py            # скачать yt-dlp, скопировать ffmpeg
-python scripts/prepare_sidecars.py --check    # только проверить
-python scripts/prepare_sidecars.py --force    # перезаписать
+npm run sidecars            # yt-dlp.exe, ffmpeg.exe, файлы движка
+npm run engine              # встроенный Python 3.11 с yt-dlp (~90 МБ)
+npm run sidecars:check      # что готово, чего нет
+npm run engine:check
 ```
 
-`yt-dlp.exe` скачивается с последнего выпуска GitHub. `ffmpeg.exe`
-копируется из корня репозитория или из `PATH`; если его там нет, положите
-`ffmpeg.exe` в корень проекта или установите ffmpeg через
-`winget install Gyan.FFmpeg`.
+`prepare_sidecars.py` скачивает `yt-dlp.exe` с последнего выпуска GitHub,
+копирует `ffmpeg.exe` из корня репозитория или из `PATH`, переносит `core/` и
+`utils/` (кроме `__pycache__`) в `src-tauri/resources` и кладёт рядом колесо
+`yt_dlp-*.whl` с PyPI. Если `ffmpeg.exe` нет, положите его в корень проекта
+или установите через `winget install Gyan.FFmpeg`.
 
-Файлы кладутся в `src-tauri/resources` и попадают в установщик
-(`bundle.resources`). Сборка отказывается собирать установщик без них:
-`beforeBuildCommand` запускает `npm run sidecars:check`.
+Колесо нужно только отладочному запуску на системном Python
+(`utils/engine_bootstrap.py` ставит из него пакет): в релизах yt-dlp больше
+нет wheel-ассета, только `yt-dlp.exe` и архивы.
+
+`prepare_engine_runtime.py` собирает из `python-build-standalone` архив Python
+3.11 с `yt-dlp`, `requests`, `certifi` и другими зависимостями. Архив
+распаковывается в `src-tauri/resources/python`, пользователю Python не нужен.
+При распаковке отбрасываются отладочные символы (`.pdb`), Tcl/Tk и тесты.
+
+Всё это попадает в установщик (`bundle.resources`); сборка отказывается
+собирать установщик без файлов: `beforeBuildCommand` запускает
+`npm run sidecars:check`. Рантайм дороже по весу, поэтому его наличие в
+установщике проверяйте через `npm run engine:check` — в отладочной сборке он
+не обязателен.
+
+Для отладочного запуска встроенный Python не обязателен: если его нет, движок
+берёт `python` из `PATH` (заглушки `Microsoft\WindowsApps` пропускаются),
+а `utils/engine_bootstrap.py` ставит пакет `yt_dlp` из колеса в ресурсах,
+затем с GitHub, затем из PyPI. Переопределить интерпретатор можно
+переменной `MUSIC_TOOLS_PYTHON`.
 
 ## Окружение
 
@@ -65,7 +86,8 @@ npm run tauri dev
 ## Сборка установщика
 
 ```powershell
-python scripts/prepare_sidecars.py
+npm run sidecars
+npm run engine
 npm run tauri build
 ```
 
@@ -106,7 +128,11 @@ cargo test --manifest-path src-tauri/Cargo.toml -- --ignored
   переменной `MUSIC_TOOLS_TEST_URL`, по умолчанию Vimeo (нужен интернет,
   некоторые сайты требуют входа);
 - `convert_real_files` — конвертация в wav; нужен mp3 по пути из
-  `MUSIC_TOOLS_TEST_SAMPLE`.
+  `MUSIC_TOOLS_TEST_SAMPLE`;
+- `tests/download_manual.rs::download_manual_to_destination` — один mp3 и
+  один mp4 через движок в `%TEMP%\music_tools_manual_check` (занимает
+  несколько минут). Движок ищется в `src-tauri/resources`, поэтому при
+  тестах против встроенного Python задайте `MUSIC_TOOLS_PYTHON`.
 
 ## Подпись обновлений
 

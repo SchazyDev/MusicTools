@@ -1,0 +1,577 @@
+"""Сайдкар-скрипт: скачивание и конвертация через Python-версию Music Tools.
+
+Rust-оболочка запускает этот файл встроенным Python и общается с ним через
+stdin/stdout строками JSON. Вся работа (yt-dlp, ffmpeg) выполняется кодом из
+``core/`` — тем же, что в PyQt-версии 1.1.0.
+
+Протокол
+--------
+Каждая строка stdin — один запрос JSON::
+
+    {"id": 1, "op": "download", "url": "...", "format": "mp3",
+     "quality": "320kbps", "destination": null, "temp_dir": "..."}
+    {"id": 2, "op": "preview", "url": "..."}
+    {"id": 3, "op": "convert", "files": ["..."], "format": "mp3",
+     "quality": "320", "destination": null}
+    {"id": 4, "op": "cancel"}
+    {"id": 5, "op": "ping"}
+
+Ответы в stdout — по строке на событие::
+
+    {"id": 1, "event": "progress", "percent": 42}
+    {"id": 1, "event": "status", "message": "..."}
+    {"id": 1, "event": "ok", "path": "...", "size": 123, "message": "..."}
+    {"id": 1, "event": "error", "message": "..."}
+    {"id": 1, "event": "canceled"}
+
+Диагностика пишется в stderr: Rust передаёт эти строки в журнал приложения.
+"""
+
+import json
+import os
+import sys
+import tempfile
+import time
+import traceback
+
+# Скрипт лежит в utils/, а импортируются core/ и utils/ — корень проекта.
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+# Тот же ffmpeg, что у сайдкаров: `FFMPEG_PATH` из констант смотрит в корень
+# репозитория, а в релизе бинарник лежит в каталоге ресурсов рядом с exe.
+# Рабочий каталог процесса совпадать с ним не обязан, поэтому пути абсолютные.
+_ENGINE_ROOT = PROJECT_ROOT
+_APP_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else _ENGINE_ROOT
+_FFMPEG_CANDIDATES = [
+    os.path.join(_APP_DIR, "resources", "ffmpeg.exe"),
+    os.path.join(_ENGINE_ROOT, "src-tauri", "resources", "ffmpeg.exe"),
+    os.path.join(_ENGINE_ROOT, "ffmpeg.exe"),
+]
+os.environ["MUSIC_TOOLS_YTDLP"] = "1"
+
+import threading  # noqa: E402
+
+from utils.constants import FFMPEG_PATH, CancelException  # noqa: E402
+
+from core.ffmpeg_utils import convert_audio_file  # noqa: E402
+
+#: ffmpeg для извлечения звука. Константа PyQt-версии указывает на корень
+#: репозитория; в гибриде тот же файл лежит в каталоге ресурсов установки.
+BUNDLED_FFMPEG = next((path for path in _FFMPEG_CANDIDATES if os.path.isfile(path)), None)
+if BUNDLED_FFMPEG:
+    import core.ffmpeg_utils as _ffmpeg_utils
+
+    _ffmpeg_utils.FFMPEG_PATH = BUNDLED_FFMPEG
+else:
+    BUNDLED_FFMPEG = FFMPEG_PATH
+
+try:
+    import yt_dlp
+except Exception as exc:  # pragma: no cover - проверяется в «О программе»
+    yt_dlp = None
+    YTDLP_IMPORT_ERROR = exc
+else:
+    YTDLP_IMPORT_ERROR = None
+
+#: Параллельных фрагментов для HLS/DASH: измеримо быстрее последовательной загрузки.
+CONCURRENT_FRAGMENTS = 8
+
+#: HLS-потоки (m3u8) на VK отдаются с крошечным битрейтом; берём обычный HTTP.
+AUDIO_SELECTOR = "bestaudio[protocol!=m3u8_native]/bestaudio/best"
+
+MP3_BITRATES = [320, 256, 224, 192, 160, 128, 112, 96, 80, 64, 56, 48, 40, 32]
+WAV_DEPTHS = [16, 24, 32]
+MIN_HEIGHT = 144
+
+_out_lock = threading.Lock()
+
+#: Настоящий stdout процесса: `sys.stdout` подменяется на stderr, чтобы
+#: случайная печать библиотек не ломала построчный протокол.
+_protocol_out = sys.stdout
+
+
+def emit(payload):
+    """Отправляет одно событие в stdout (построчно, без переразметки)."""
+    line = json.dumps(payload, ensure_ascii=False)
+    with _out_lock:
+        _protocol_out.write(line + "\n")
+        _protocol_out.flush()
+
+
+def log(message):
+    """Сообщение в stderr — Rust пишет его в журнал приложения."""
+    sys.stderr.write(f"{message}\n")
+    sys.stderr.flush()
+
+
+# ---------------------------------------------------------------------------
+# Разбор параметров
+# ---------------------------------------------------------------------------
+
+def parse_video_quality(quality):
+    """`"1080p"` или `"1080"` -> высота кадра."""
+    raw = str(quality).strip().lower()
+    digits = raw[:-1] if raw.endswith("p") else raw
+    try:
+        height = int(digits)
+    except ValueError:
+        raise ValueError(f"некорректное разрешение: {quality}")
+    if not MIN_HEIGHT <= height <= 4320:
+        raise ValueError(f"некорректное разрешение: {quality}")
+    return height
+
+
+def parse_audio_bitrate(quality):
+    """`"320kbps"` или `"320"` -> битрейт из списка PyQt-версии."""
+    raw = str(quality).strip().lower()
+    digits = raw[:-4] if raw.endswith("kbps") else raw
+    try:
+        bitrate = int(digits)
+    except ValueError:
+        raise ValueError(f"некорректный битрейт: {quality}")
+    if bitrate not in MP3_BITRATES:
+        raise ValueError(f"некорректный битрейт: {quality}")
+    return bitrate
+
+
+def parse_bit_depth(quality):
+    """`"24bit"` или `"24"` -> разрядность wav."""
+    raw = str(quality).strip().lower()
+    digits = raw[:-3] if raw.endswith("bit") else raw
+    try:
+        depth = int(digits)
+    except ValueError:
+        raise ValueError(f"некорректная разрядность: {quality}")
+    if depth not in WAV_DEPTHS:
+        raise ValueError(f"некорректная разрядность: {quality}")
+    return depth
+
+
+def mp4_selector(height):
+    """Селектор `-f` для mp4 без HLS-потоков, с запасными вариантами."""
+    plain = f"bestvideo[height<={height}][protocol!=m3u8_native]"
+    audio = "bestaudio[protocol!=m3u8_native]"
+    return (
+        f"{plain}+{audio}"
+        f"/{plain}+bestaudio"
+        f"/best[height<={height}][protocol!=m3u8_native]"
+        f"/bestvideo[height<={height}]+bestaudio/best[height<={height}]"
+    )
+
+
+def normalize_download(request):
+    """Возвращает (url, format, опции yt-dlp, ffmpeg format, ffmpeg quality)."""
+    url = str(request.get("url", "")).strip()
+    if not url.lower().startswith(("http://", "https://")):
+        raise ValueError("ссылка должна начинаться с http:// или https://")
+
+    fmt = str(request.get("format", "")).strip().lower()
+    quality = request.get("quality", "")
+
+    options = {
+        # Без HLS: на VK поток m3u8 отдаётся существенно медленнее обычного.
+        "format": AUDIO_SELECTOR,
+    }
+
+    if fmt == "mp4":
+        height = parse_video_quality(quality)
+        options["format"] = mp4_selector(height)
+        options["merge_output_format"] = "mp4"
+        return url, fmt, options, None, None
+
+    if fmt == "mp3":
+        bitrate = parse_audio_bitrate(quality)
+        return url, fmt, options, "mp3", str(bitrate)
+
+    if fmt == "wav":
+        depth = parse_bit_depth(quality)
+        return url, fmt, options, "wav", str(depth)
+
+    raise ValueError(f"неподдерживаемый формат: {fmt}")
+
+
+# ---------------------------------------------------------------------------
+# Скачивание
+# ---------------------------------------------------------------------------
+
+def ytdlp_options(options, outtmpl, hook):
+    """Единые опции yt-dlp: как в PyQt-версии плюс параллельные фрагменты."""
+    merged = {
+        "outtmpl": outtmpl,
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+        "ffmpeg_location": os.path.dirname(BUNDLED_FFMPEG) or None,
+        "progress_hooks": [hook],
+        # Параллельные фрагменты HLS/DASH: на VK скорость растёт в разы.
+        "concurrent_fragment_downloads": CONCURRENT_FRAGMENTS,
+    }
+    merged.update(options)
+    return merged
+
+
+def pick_result_file(temp_dir, expected):
+    """Берёт самый большой файл результата, игнорируя недокачанные."""
+    candidates = []
+    for name in os.listdir(temp_dir):
+        path = os.path.join(temp_dir, name)
+        if not os.path.isfile(path):
+            continue
+        ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+        if ext in ("part", "ytdl", "temp", "json"):
+            continue
+        candidates.append((os.path.getsize(path), path))
+
+    if not candidates:
+        raise RuntimeError("yt-dlp не оставил файла во временном каталоге")
+
+    if expected and os.path.isfile(expected):
+        for _, path in candidates:
+            if os.path.abspath(path) == os.path.abspath(expected):
+                return path
+
+    candidates.sort(reverse=True)
+    return candidates[0][1]
+
+
+def download(request, job_id, cancel_event):
+    if yt_dlp is None:
+        raise RuntimeError(f"модуль yt-dlp недоступен: {YTDLP_IMPORT_ERROR}")
+
+    url, fmt, options, ffmpeg_format, ffmpeg_quality = normalize_download(request)
+
+    temp_dir = tempfile.mkdtemp(prefix="video_download_")
+    final_path = None
+
+    try:
+        emit({"id": job_id, "event": "status", "message": f"Скачивание: {url}"})
+        emit({"id": job_id, "event": "progress", "percent": 0})
+
+        tracker = {"percent": 0}
+
+        def hook(status):
+            if cancel_event.is_set():
+                raise CancelException("Отменено пользователем")
+
+            if status.get("status") == "downloading":
+                total = status.get("total_bytes") or status.get("total_bytes_estimate")
+                if total:
+                    percent = min(int(status.get("downloaded_bytes", 0) / total * 90), 89)
+                    if percent > tracker["percent"]:
+                        tracker["percent"] = percent
+                        emit({"id": job_id, "event": "progress", "percent": percent})
+
+            elif status.get("status") == "finished":
+                tracker["percent"] = 90
+                emit({"id": job_id, "event": "progress", "percent": 90})
+
+        outtmpl = os.path.join(temp_dir, "%(title)s.%(ext)s")
+        with yt_dlp.YoutubeDL(ytdlp_options(options, outtmpl, hook)) as ydl:
+            info = ydl.extract_info(url, download=True)
+            try:
+                expected = ydl.prepare_filename(info)
+            except Exception:
+                expected = None
+
+        if cancel_event.is_set():
+            raise CancelException("Отменено пользователем")
+
+        path = pick_result_file(temp_dir, expected)
+
+        if ffmpeg_format is not None:
+            emit({"id": job_id, "event": "status", "message": f"Извлечение в {ffmpeg_format}..."})
+            log(f"извлечение звука: {path} -> {ffmpeg_format}")
+
+            state = {"last": 90}
+
+            def on_progress(percent):
+                overall = min(90 + int(percent * 9 / 100), 99)
+                if not cancel_event.is_set() and overall > state["last"]:
+                    state["last"] = overall
+                    emit({"id": job_id, "event": "progress", "percent": overall})
+
+            outcome = convert_audio_file(
+                path,
+                temp_dir,
+                ffmpeg_format,
+                ffmpeg_quality,
+                cancel_event,
+                on_progress=on_progress,
+            )
+
+            if outcome.canceled:
+                raise CancelException("Отменено пользователем")
+            if outcome.error is not None:
+                raise RuntimeError(f"Ошибка извлечения звука: {outcome.error}")
+
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            path = outcome.path
+
+        destination = request.get("destination")
+        if destination:
+            path = move_to_destination(path, destination)
+
+        final_path = path
+        size = os.path.getsize(path)
+        emit({"id": job_id, "event": "progress", "percent": 100})
+        return {"path": path, "size": size, "message": f"Файл скачан: {path} ({size} байт)"}
+
+    finally:
+        # Временный каталог нужен был только для промежуточных файлов.
+        _cleanup(temp_dir)
+
+
+def move_to_destination(source, destination):
+    """Переносит файл, не затирая существующий: `name (1).ext`."""
+    directory = os.path.dirname(destination) or tempfile.gettempdir()
+    if directory and not os.path.isdir(directory):
+        os.makedirs(directory, exist_ok=True)
+
+    target = unique_path(destination)
+    try:
+        os.replace(source, target)
+    except OSError:
+        import shutil
+
+        shutil.move(source, target)
+    return target
+
+
+def unique_path(target):
+    if not os.path.exists(target):
+        return target
+    stem, ext = os.path.splitext(target)
+    for counter in range(1, 1000):
+        candidate = f"{stem} ({counter}){ext}"
+        if not os.path.exists(candidate):
+            return candidate
+    return target
+
+
+def _cleanup(temp_dir, task=None):
+    """Удаляет временный каталог, если он не нужен результату.
+
+    На Windows файлы после отмены могут быть заняты ещё мгновение, поэтому
+    удаление повторяется: иначе в `%TEMP%` остаются пустые `video_download_*`.
+    """
+    import shutil
+
+    for _ in range(3):
+        if not os.path.isdir(temp_dir):
+            return
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        if not os.path.isdir(temp_dir):
+            return
+        time.sleep(0.3)
+
+    if os.path.isdir(temp_dir):
+        log(f"временный каталог не удалился: {temp_dir}; удалите вручную")
+
+
+# ---------------------------------------------------------------------------
+# Предпросмотр
+# ---------------------------------------------------------------------------
+
+def preview(request, job_id):
+    if yt_dlp is None:
+        raise RuntimeError(f"модуль yt-dlp недоступен: {YTDLP_IMPORT_ERROR}")
+
+    url = str(request.get("url", "")).strip()
+    if not url.lower().startswith(("http://", "https://")):
+        raise ValueError("ссылка должна начинаться с http:// или https://")
+
+    options = {
+        "quiet": True,
+        "skip_download": True,
+        "no_warnings": True,
+        "forcejson": True,
+    }
+
+    with yt_dlp.YoutubeDL(options) as ydl:
+        info = ydl.extract_info(url, download=False)
+
+    heights = set()
+    for item in info.get("formats") or []:
+        height = item.get("height")
+        if height is not None and height >= MIN_HEIGHT and item.get("vcodec") != "none":
+            heights.add(int(height))
+
+    result = {
+        "title": info.get("title") or "Без названия",
+        "thumbnail": info.get("thumbnail") or "",
+        "heights": sorted(heights, reverse=True),
+    }
+    emit({"id": job_id, "event": "ok", "preview": result})
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Конвертация
+# ---------------------------------------------------------------------------
+
+def convert(request, job_id, cancel_event):
+    files = [str(item) for item in request.get("files") or []]
+    if not files:
+        raise ValueError("не выбрано ни одного файла")
+
+    fmt = str(request.get("format", "")).strip().lower()
+    if fmt not in ("mp3", "wav", "flac", "ogg"):
+        raise ValueError(f"неподдерживаемый формат: {fmt}")
+
+    temp_dir = tempfile.mkdtemp(prefix="audio_convert_")
+    errors = []
+    try:
+        total = len(files)
+        for index, path in enumerate(files):
+            if cancel_event.is_set():
+                raise CancelException("Отменено пользователем")
+            if not os.path.isfile(path):
+                errors.append(f"Файл не найден: {path}")
+                continue
+
+            name = os.path.basename(path)
+            emit({"id": job_id, "event": "status", "message": f"Обработка файла {index + 1}/{total}: {name}"})
+
+            def on_progress(percent, index=index):
+                overall = int((index + percent / 100) / total * 100)
+                emit({"id": job_id, "event": "progress", "percent": min(overall, 99)})
+
+            outcome = convert_audio_file(path, temp_dir, fmt, quality, cancel_event, on_progress=on_progress)
+            if outcome.canceled:
+                raise CancelException("Отменено пользователем")
+            if outcome.error is not None:
+                errors.append(f"Не удалось конвертировать {name}: {outcome.error}")
+                continue
+
+        if errors:
+            raise RuntimeError("Некоторые файлы не были сконвертированы:\n" + "\n".join(errors))
+
+        destination = request.get("destination")
+        result_files = []
+        if destination:
+            if not os.path.isdir(destination):
+                raise RuntimeError(f"Каталог не существует: {destination}")
+            for name in sorted(os.listdir(temp_dir)):
+                source = os.path.join(temp_dir, name)
+                if os.path.isfile(source):
+                    result_files.append(move_to_destination(source, os.path.join(destination, name)))
+        else:
+            result_files = sorted(
+                os.path.join(temp_dir, n) for n in os.listdir(temp_dir)
+                if os.path.isfile(os.path.join(temp_dir, n))
+            )
+
+        emit({"id": job_id, "event": "progress", "percent": 100})
+        result = {
+            "path": destination or temp_dir,
+            "files": result_files,
+            "message": f"Файлы сконвертированы: {destination or temp_dir}",
+        }
+        emit({"id": job_id, "event": "ok", "path": result["path"],
+              "message": result["message"]})
+        return result
+    finally:
+        if request.get("destination"):
+            _cleanup(temp_dir)
+
+
+# ---------------------------------------------------------------------------
+# Главный цикл
+# ---------------------------------------------------------------------------
+
+def run_request(request):
+    op = request.get("op")
+    job_id = request.get("id", 0)
+
+    if op == "ping":
+        emit({
+            "id": job_id,
+            "event": "ok",
+            "result": {
+                "yt_dlp": getattr(yt_dlp, "version", None).__version__ if yt_dlp else None,
+                "python": sys.version.split()[0],
+            },
+        })
+        return
+
+    cancel_event = threading.Event()
+    _CANCEL_EVENTS[job_id] = cancel_event
+
+    try:
+        if op == "download":
+            result = download(request, job_id, cancel_event)
+            emit({"id": job_id, "event": "ok", "path": result["path"], "size": result["size"],
+                  "message": result["message"]})
+        elif op == "preview":
+            preview(request, job_id)
+        elif op == "convert":
+            result = convert(request, job_id, cancel_event)
+            emit({"id": job_id, "event": "ok", "path": result["path"],
+                  "message": result["message"]})
+        else:
+            raise ValueError(f"неизвестная операция: {op}")
+
+    except CancelException:
+        emit({"id": job_id, "event": "canceled"})
+    except Exception as exc:
+        log(traceback.format_exc().rstrip())
+        emit({"id": job_id, "event": "error", "message": str(exc)})
+    finally:
+        _CANCEL_EVENTS.pop(job_id, None)
+
+
+_CANCEL_EVENTS = {}
+
+
+def main():
+    # Все, что печатают библиотеки (yt-dlp пишет свою строку прогресса в
+    # stdout), уходит в stderr: протокол — построчный JSON.
+    sys.stdout = sys.stderr
+
+    # Рабочий каталог — корень движка: относительные пути yt-dlp, шаблоны
+    # `.part` и временные файлы ведут себя одинаково при любом запуске.
+    os.chdir(_ENGINE_ROOT)
+
+    log(f"сайдкар готов: Python {sys.version.split()[0]}, yt-dlp "
+        f"{getattr(yt_dlp, 'version', None).__version__ if yt_dlp else 'нет'}, "
+        f"ffmpeg {BUNDLED_FFMPEG}")
+
+    reader = threading.Thread(target=_read_requests, daemon=True)
+    reader.start()
+    reader.join()
+
+    # Все задания завершились (Rust закрыл stdin) — выходим штатно.
+    log("сайдкар завершает работу: stdin закрыт")
+
+
+def _read_requests():
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+
+        try:
+            request = json.loads(line)
+        except Exception as exc:
+            log(f"не удалось разобрать запрос: {exc}")
+            continue
+
+        if request.get("op") == "cancel":
+            # job_id не задан — отменяем всё, что сейчас работает.
+            for event in list(_CANCEL_EVENTS.values()):
+                event.set()
+            continue
+
+        # Каждый запрос — в отдельном потоке: Rust может отменить задание,
+        # пока выполняется длительное скачивание.
+        thread = threading.Thread(target=run_request, args=(request,), daemon=True)
+        thread.start()
+
+
+if __name__ == "__main__":
+    main()

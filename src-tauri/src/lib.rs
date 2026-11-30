@@ -45,10 +45,10 @@ fn resolve_resources_dir(app: &tauri::App) -> std::path::PathBuf {
 
     for dir in &candidates {
         let nested = dir.join("resources");
-        if nested.join("yt-dlp.exe").is_file() || nested.join("ffmpeg.exe").is_file() {
+        if ["yt-dlp.exe", "ffmpeg.exe", "sidecar.py"].iter().any(|f| nested.join(f).is_file()) {
             return nested;
         }
-        if dir.join("yt-dlp.exe").is_file() || dir.join("ffmpeg.exe").is_file() {
+        if ["yt-dlp.exe", "ffmpeg.exe", "sidecar.py"].iter().any(|f| dir.join(f).is_file()) {
             return dir.clone();
         }
     }
@@ -78,24 +78,37 @@ fn resolve_resources_dir(app: &tauri::App) -> std::path::PathBuf {
 
             tray::install(app.handle())?;
 
-            // Диагностика окружения: какие сайдкары найдены. Помогает при
-            // разборе жалоб «инструмент не работает» по журналу.
-            for status in crate::tools::sidecar::all_statuses() {
-                if status.found {
-                    log::info!(
-                        "программа {}: {} ({})",
-                        status.name,
-                        status.path.as_deref().unwrap_or("?"),
-                        status.source
-                    );
-                } else {
-                    log::warn!("программа {}: {}", status.name, status.source);
+                // Диагностика окружения: какие сайдкары найдены. Помогает при
+                // разборе жалоб «инструмент не работает» по журналу.
+                for status in crate::tools::sidecar::all_statuses() {
+                    if status.found {
+                        log::info!(
+                            "программа {}: {} ({})",
+                            status.name,
+                            status.path.as_deref().unwrap_or("?"),
+                            status.source
+                        );
+                    } else {
+                        log::warn!("программа {}: {}", status.name, status.source);
+                    }
                 }
-            }
+
+                match crate::tools::engine::script_path() {
+                    Some(path) => log::info!("скрипт движка: {}", path.display()),
+                    None => log::warn!("скрипт движка sidecar.py не найден рядом с приложением"),
+                }
 
             if let Some(window) = app.get_webview_window("main") {
                 tray::install_close_handler(&window);
             }
+
+            // Python-движок скачивания и конвертации: запускается один раз,
+            // ошибка не мешает открыть окно и читать журнал.
+            tauri::async_runtime::spawn(async {
+                if let Err(e) = crate::tools::engine::start().await {
+                    log::error!("Python-движок: {e}");
+                }
+            });
 
             // Фоновая проверка обновлений при старте: сеть не блокирует UI.
             if app
@@ -157,6 +170,12 @@ fn resolve_resources_dir(app: &tauri::App) -> std::path::PathBuf {
             commands::open_log_file,
             commands::open_url,
         ])
-        .run(tauri::generate_context!())
-        .expect("ошибка запуска приложения Music Tools");
+        .build(tauri::generate_context!())
+        .expect("ошибка запуска приложения Music Tools")
+        .run(|_app, event| {
+            if let tauri::RunEvent::ExitRequested { .. } = event {
+                // Останавливаем Python-движок: он не должен пережить приложение.
+                tauri::async_runtime::block_on(crate::tools::engine::shutdown());
+            }
+        });
 }

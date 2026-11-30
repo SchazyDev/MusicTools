@@ -5,7 +5,23 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии следуют [Semantic Versioning](https://semver.org/lang/ru/).
 
-## [Не выпущено]
+## [2.1.0] - 2026-11-28
+
+### Изменено
+
+- Скачивание, конвертация и предпросмотр снова выполняются Python-движком:
+  Rust-оболочка запускает `utils/sidecar.py`, общается с ним строками JSON
+  и переводит события в прогресс интерфейса. Код скачивания из PyQt-версии
+  (`core/`) переиспользуется без переписывания, поэтому набор сайтов и
+  форматов вернулся к прежнему.
+- В установщик кладётся встроенный Python 3.11 с `yt-dlp` (~90 МБ):
+  системный Python пользователю не нужен. Собирается
+  `scripts/prepare_engine_runtime.py` из `python-build-standalone`
+  (`npm run engine`).
+- Отмена задания останавливает движок и удаляет временные файлы, не
+  завершая сам процесс: следующее задание не ждёт повторного запуска.
+- `scripts/prepare_sidecars.py` копирует в ресурсы `core/` и `utils/`
+  и убирает устаревший байткод.
 
 ### Исправлено
 
@@ -162,7 +178,8 @@
 - Автозапуск вместе с Windows.
 - Автообновление через GitHub Releases.
 
-[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.1.0
 [2.0.0]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.0.0
 [1.1.0]: https://github.com/SchazyDev/MusicTools/releases/tag/v1.1.0
 [1.0.0]: https://github.com/SchazyDev/MusicTools/releases/tag/v1.0.0

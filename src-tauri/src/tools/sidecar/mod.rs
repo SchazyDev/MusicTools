@@ -473,6 +473,70 @@ pub fn resolve(name: SidecarName) -> Result<ResolvedSidecar, SidecarError> {
 }
 
 // ---------------------------------------------------------------------------
+// Python-движок
+// ---------------------------------------------------------------------------
+
+/// Python для запуска движка: встроенная копия из ресурсов, затем `python`
+/// из `PATH`, затем `py -3` (отладочный запуск без собранного рантайма).
+pub fn python_executable() -> PathBuf {
+    if let Some(override_path) = std::env::var_os("MUSIC_TOOLS_PYTHON") {
+        return PathBuf::from(override_path);
+    }
+
+    if let Ok(dir) = resolve_python() {
+        let candidate = dir.join("python").join("python.exe");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            // `%LOCALAPPDATA%\Microsoft\WindowsApps` содержит заглушки
+            // Store-версии Python: с `--version` они отвечают, а скрипт не
+            // выполняют. Такой каталог пропускается.
+            if is_windows_apps_alias(&dir) {
+                continue;
+            }
+            for name in ["python.exe", "python3.exe", "python"] {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+        }
+    }
+
+    // Лончер `py` по умолчанию ставит третью ветку.
+    PathBuf::from("py")
+}
+
+/// Каталог заглушек Microsoft Store (алиасы приложений).
+fn is_windows_apps_alias(dir: &std::path::Path) -> bool {
+    dir.to_string_lossy().to_ascii_lowercase().ends_with("microsoft\\windowsapps")
+}
+
+/// Каталог ресурсов установки: `<exe>\resources`, в отладке — `src-tauri/resources`.
+///
+/// В отладочной сборке каталог `target/debug` тоже может содержать `resources`
+/// (копия от прошлой сборки без встроенного Python), поэтому проверяется
+/// наличие файлов движка, а не только каталога.
+pub fn resolve_python() -> Result<PathBuf, SidecarError> {
+    if cfg!(debug_assertions) {
+        let dev = dev_resources_dir();
+        if dev.join("utils").join("sidecar.py").is_file() {
+            return Ok(dev);
+        }
+    }
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|p| p.to_owned()))
+        .ok_or(SidecarError::NotFound { name: "каталог ресурсов", dev_hint: "" })?;
+    let nested = exe_dir.join("resources");
+    Ok(if nested.is_dir() { nested } else { exe_dir })
+}
+
+// ---------------------------------------------------------------------------
 // Запуск процессов
 // ---------------------------------------------------------------------------
 

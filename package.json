@@ -1,7 +1,7 @@
 {
   "name": "music-tools-ui",
   "private": true,
-  "version": "2.0.0",
+  "version": "2.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,6 +10,8 @@
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "sidecars": "python scripts/prepare_sidecars.py",
     "sidecars:check": "python scripts/prepare_sidecars.py --check",
+    "engine": "python scripts/prepare_engine_runtime.py",
+    "engine:check": "python scripts/prepare_engine_runtime.py --check",
     "tauri": "tauri",
     "tauri:build": "tauri build"
   },

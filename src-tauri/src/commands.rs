@@ -128,7 +128,7 @@ pub async fn list_jobs(state: State<'_, AppState>) -> IpcResult<Vec<JobSnapshot>
 
 /// Предпросмотр ссылки: заголовок, миниатюра, доступные разрешения.
 ///
-/// Выполняется синхронно для UI (до 30 секунд), поэтому вызывается только
+/// Выполняется синхронно для UI (до 60 секунд), поэтому вызывается только
 /// после паузы ввода и с индикатором загрузки на стороне фронтенда.
 #[tauri::command]
 pub async fn download_preview(url: String) -> IpcResult<crate::tools::download::PreviewInfo> {

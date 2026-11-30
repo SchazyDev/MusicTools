@@ -334,6 +334,9 @@ impl JobRegistry {
         match token {
             Some(token) => {
                 token.cancel();
+                // Задание движка останавливается не мгновенно: Python должен
+                // получить сигнал и убрать временные файлы.
+                tauri::async_runtime::spawn(crate::tools::engine::request_cancel());
                 true
             }
             None => false,

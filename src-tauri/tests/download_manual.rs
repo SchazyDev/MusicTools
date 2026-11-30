@@ -9,10 +9,9 @@ use std::time::Instant;
 use music_tools_lib::jobs::{JobContext, JobOutcome};
 use music_tools_lib::tools::download::{run_job, DownloadFormat, DownloadParams};
 
-fn fetch(format: DownloadFormat, quality: &str, destination: PathBuf) -> (u64, f64) {
+fn fetch(runtime: &tokio::runtime::Runtime, format: DownloadFormat, quality: &str, destination: PathBuf) -> (u64, f64) {
     let url = std::env::var("MUSIC_TOOLS_TEST_URL")
         .unwrap_or_else(|_| "https://vkvideo.ru/video-147845620_456248107?t=5m37s".to_owned());
-    let runtime = tokio::runtime::Runtime::new().expect("runtime");
     runtime.block_on(async move {
         let (tx, _rx) = tokio::sync::broadcast::channel(256);
         let ctx = JobContext::for_test("download", tx);
@@ -47,8 +46,13 @@ fn download_manual_to_destination() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("каталог");
 
-    let (mp3_size, mp3_time) = fetch(DownloadFormat::Mp3, "320kbps", dir.join("song.mp3"));
-    let (mp4_size, mp4_time) = fetch(DownloadFormat::Mp4, "720p", dir.join("video.mp4"));
+    // Один runtime на оба файла: встроенный Python живёт в нём, а stdin
+    // процесса привязан к runtime, который его запустил.
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let (mp3_size, mp3_time) =
+        fetch(&runtime, DownloadFormat::Mp3, "320kbps", dir.join("song.mp3"));
+    let (mp4_size, mp4_time) =
+        fetch(&runtime, DownloadFormat::Mp4, "720p", dir.join("video.mp4"));
 
     println!("mp3 {mp3_size} байт за {mp3_time:.1} с, mp4 {mp4_size} байт за {mp4_time:.1} с");
     for name in ["song.mp3", "video.mp4"] {
@@ -59,4 +63,8 @@ fn download_manual_to_destination() {
 
     assert!(mp3_size > 10_000, "mp3 слишком мал");
     assert!(mp4_size > 100_000, "mp4 слишком мал");
+
+    // Как в приложении: движок завершается перед выходом, иначе процесс
+    // теста не отпускает дочерний Python.
+    runtime.block_on(music_tools_lib::tools::engine::shutdown());
 }
