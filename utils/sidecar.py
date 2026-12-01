@@ -60,11 +60,10 @@ from core.ffmpeg_utils import convert_audio_file  # noqa: E402
 #: ffmpeg для извлечения звука. Константа PyQt-версии указывает на корень
 #: репозитория; в гибриде тот же файл лежит в каталоге ресурсов установки.
 BUNDLED_FFMPEG = next((path for path in _FFMPEG_CANDIDATES if os.path.isfile(path)), None)
-if BUNDLED_FFMPEG:
-    import core.ffmpeg_utils as _ffmpeg_utils
-
-    _ffmpeg_utils.FFMPEG_PATH = BUNDLED_FFMPEG
-else:
+#: Подменять путь ffmpeg в core/ нужно только при работе движком, а не при
+#: импорте из тестов: глобальные настройки модуля не должны утекать между ними.
+OVERRIDE_FFMPEG = BUNDLED_FFMPEG is not None
+if BUNDLED_FFMPEG is None:
     BUNDLED_FFMPEG = FFMPEG_PATH
 
 try:
@@ -203,6 +202,7 @@ def ytdlp_options(options, outtmpl, hook):
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
+        "noprogress": True,
         "ffmpeg_location": os.path.dirname(BUNDLED_FFMPEG) or None,
         "progress_hooks": [hook],
         # Параллельные фрагменты HLS/DASH: на VK скорость растёт в разы.
@@ -210,6 +210,59 @@ def ytdlp_options(options, outtmpl, hook):
     }
     merged.update(options)
     return merged
+
+
+# Клиенты YouTube, которые отдают ссылки без проверки «я не робот».
+# Порядок: сначала полный набор форматов, затем запасной.
+YOUTUBE_CLIENTS = [["tv_embedded", "android"], ["android"]]
+
+
+def is_bot_check(exc):
+    text = str(exc).lower()
+    return "sign in to confirm" in text or "not a bot" in text
+
+
+def extract_with_retry(url, options, download, cancel_event=None):
+    """Извлекает сведения, повторяя запрос другими клиентами YouTube.
+
+    По умолчанию yt-dlp попадает на проверку «Sign in to confirm you're not a
+    bot» и просит cookies. Клиенты `tv_embedded`/`android` отдают те же ссылки
+    без входа, поэтому при такой ошибке запрос повторяется: сначала полный
+    набор клиентов, затем только `android`.
+    """
+    youtube = "youtube.com" in url or "youtu.be" in url
+    attempts = [None] + YOUTUBE_CLIENTS if youtube else [None]
+
+    for index, clients in enumerate(attempts):
+        if cancel_event is not None and cancel_event.is_set():
+            raise CancelException("Отменено пользователем")
+
+        attempt = dict(options)
+        if clients:
+            attempt["extractor_args"] = {"youtube": {"player_client": clients}}
+            log(f"YouTube: повтор с клиентом {','.join(clients)}")
+
+        try:
+            with yt_dlp.YoutubeDL(attempt) as ydl:
+                info = ydl.extract_info(url, download=download)
+                expected = None
+                if download:
+                    try:
+                        expected = ydl.prepare_filename(info)
+                    except Exception:
+                        expected = None
+                return info, expected
+        except yt_dlp.utils.DownloadError as exc:
+            if index == len(attempts) - 1 or not is_bot_check(exc):
+                if youtube and is_bot_check(exc):
+                    raise RuntimeError(
+                        "YouTube требует вход в аккаунт: откройте видео в браузере, "
+                        "войдите в YouTube и повторите. Если не помогает, обновите "
+                        "yt-dlp в разделе «О программе»."
+                    )
+                raise
+    raise RuntimeError("YouTube не отдал сведения о видео")
+
 
 
 def pick_result_file(temp_dir, expected):
@@ -268,12 +321,12 @@ def download(request, job_id, cancel_event):
                 emit({"id": job_id, "event": "progress", "percent": 90})
 
         outtmpl = os.path.join(temp_dir, "%(title)s.%(ext)s")
-        with yt_dlp.YoutubeDL(ytdlp_options(options, outtmpl, hook)) as ydl:
-            info = ydl.extract_info(url, download=True)
-            try:
-                expected = ydl.prepare_filename(info)
-            except Exception:
-                expected = None
+        info, expected = extract_with_retry(
+            url,
+            ytdlp_options(options, outtmpl, hook),
+            download=True,
+            cancel_event=cancel_event,
+        )
 
         if cancel_event.is_set():
             raise CancelException("Отменено пользователем")
@@ -392,8 +445,7 @@ def preview(request, job_id):
         "forcejson": True,
     }
 
-    with yt_dlp.YoutubeDL(options) as ydl:
-        info = ydl.extract_info(url, download=False)
+    info, _ = extract_with_retry(url, options, download=False)
 
     heights = set()
     for item in info.get("formats") or []:
@@ -422,6 +474,10 @@ def convert(request, job_id, cancel_event):
     fmt = str(request.get("format", "")).strip().lower()
     if fmt not in ("mp3", "wav", "flac", "ogg"):
         raise ValueError(f"неподдерживаемый формат: {fmt}")
+
+    # Значение уже в формате ffmpeg: битрейт ("320"), глубина ("16") или
+    # "глубина:сжатие" для flac. Пустое — битрейт mp3 по умолчанию.
+    quality = str(request.get("quality", "")).strip() or "320"
 
     temp_dir = tempfile.mkdtemp(prefix="audio_convert_")
     errors = []
@@ -536,6 +592,12 @@ def main():
     # Рабочий каталог — корень движка: относительные пути yt-dlp, шаблоны
     # `.part` и временные файлы ведут себя одинаково при любом запуске.
     os.chdir(_ENGINE_ROOT)
+
+    if OVERRIDE_FFMPEG:
+        import core.ffmpeg_utils as ffmpeg_utils
+
+        # Тот же ffmpeg, что видят yt-dlp и конвертация в установленной версии.
+        ffmpeg_utils.FFMPEG_PATH = BUNDLED_FFMPEG
 
     log(f"сайдкар готов: Python {sys.version.split()[0]}, yt-dlp "
         f"{getattr(yt_dlp, 'version', None).__version__ if yt_dlp else 'нет'}, "

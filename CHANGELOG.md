@@ -5,6 +5,19 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии следуют [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [2.1.1] - 2026-12-01
+
+### Исправлено
+
+- YouTube отвечал «Sign in to confirm you're not a bot» и просил cookies.
+  Теперь при такой ошибке запрос повторяется клиентами `tv_embedded` и
+  `android`, которые отдают ссылки без входа; качество при этом ограничено
+  тем, что предлагает YouTube (для Shorts — до 640p). Если оба варианта
+  не прошли, показывается сообщение на русском с подсказкой.
+- Прогресс загрузки yt-dlp больше не засоряет журнал построчными строками.
+- Конвертация через движок не запускалась: обработчик терял качество
+  (`name 'quality' is not defined`) и падал до вызова ffmpeg.
+
 ## [2.1.0] - 2026-11-30
 
 ### Изменено
@@ -178,7 +191,8 @@
 - Автозапуск вместе с Windows.
 - Автообновление через GitHub Releases.
 
-[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.1.1...HEAD
+[2.1.1]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.1.1
 [2.1.0]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.1.0
 [2.0.0]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.0.0
 [1.1.0]: https://github.com/SchazyDev/MusicTools/releases/tag/v1.1.0
