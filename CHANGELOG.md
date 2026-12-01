@@ -5,7 +5,7 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии следуют [Semantic Versioning](https://semver.org/lang/ru/).
 
-## [2.1.0] - 2026-11-28
+## [2.1.0] - 2026-11-30
 
 ### Изменено
 
