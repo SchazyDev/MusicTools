@@ -5,6 +5,19 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии следуют [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [2.2.0] - 2026-12-01
+
+### Изменено
+
+- Скачивание и конвертация сначала выполняются, и только после успешного
+  завершения приложение спрашивает, куда сохранить результат. Раньше место
+  выбиралось до старта, и отмена диалога отменяла всё задание.
+- Готовый результат до выбора места лежит во временном каталоге
+  (`%TEMP%\music_tools_download`, `%TEMP%\music_tools_convert`). Если закрыть
+  диалог сохранения, файлы не пропадают: появляется кнопка «Сохранить файл»
+  («Сохранить файлы»), чтобы выбрать место позже.
+- Конвертация больше не требует, чтобы папка назначения существовала заранее.
+
 ## [2.1.1] - 2026-12-01
 
 ### Исправлено
@@ -191,7 +204,8 @@
 - Автозапуск вместе с Windows.
 - Автообновление через GitHub Releases.
 
-[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.1.1...HEAD
+[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.2.0
 [2.1.1]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.1.1
 [2.1.0]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.1.0
 [2.0.0]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.0.0

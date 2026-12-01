@@ -160,6 +160,8 @@ fn resolve_resources_dir(app: &tauri::App) -> std::path::PathBuf {
             commands::download_preview,
             commands::download_start,
             commands::convert_start,
+            commands::save_download,
+            commands::save_convert,
             commands::check_updates,
             commands::start_update,
             commands::sidecars_status,

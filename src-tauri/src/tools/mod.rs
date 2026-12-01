@@ -7,5 +7,6 @@
 pub mod convert;
 pub mod download;
 pub mod engine;
+pub mod save;
 pub mod sidecar;
 pub mod ytdlp_update;

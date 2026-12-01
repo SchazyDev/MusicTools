@@ -45,6 +45,8 @@
   let status = $state("");
   let errorText = $state("");
   let successText = $state("");
+  /** Папка с готовыми файлами, ждущая выбора места сохранения. */
+  let pendingDir = $state<string | null>(null);
 
   let unlistenJobs: (() => void) | null = null;
   let unlistenDrop: (() => void) | null = null;
@@ -139,6 +141,7 @@
     successText = "";
     percent = 0;
     status = "";
+    pendingDir = null;
   }
 
   async function start(): Promise<void> {
@@ -148,32 +151,35 @@
     }
     errorText = "";
     successText = "";
+    pendingDir = null;
     percent = 0;
 
-    // Папку выбираем до старта: файлы сразу пишутся туда, и после
-    // конвертации ничего копировать не нужно.
-    let destination: string | null = null;
+    status = "Подготовка...";
+    try {
+      jobId = await commands.convertStart({ files, format, quality });
+    } catch (error) {
+      status = "";
+      errorText = describeError(error);
+    }
+  }
+
+  /** Спрашивает папку уже после успешной конвертации. */
+  async function offerSave(dir: string): Promise<void> {
     try {
       const chosen = await open({
         title: "Выберите папку для файлов",
         directory: true,
         multiple: false,
       });
-      destination = chosen && !Array.isArray(chosen) ? chosen : null;
+      const destination = chosen && !Array.isArray(chosen) ? chosen : null;
+      if (!destination) {
+        pendingDir = dir;
+        return;
+      }
+      successText = `Файлы сохранены: ${await commands.saveConvert(dir, destination)}`;
+      pendingDir = null;
     } catch (error) {
-      errorText = describeError(error);
-      return;
-    }
-    if (!destination) {
-      status = "";
-      return;
-    }
-
-    status = "Подготовка...";
-    try {
-      jobId = await commands.convertStart({ files, format, quality, destination });
-    } catch (error) {
-      status = "";
+      pendingDir = dir;
       errorText = describeError(error);
     }
   }
@@ -200,8 +206,9 @@
         case "ok":
           jobId = null;
           percent = 100;
-          status = "";
-          successText = event.message;
+          status = "Конвертация завершена.";
+          if (event.path) void offerSave(event.path);
+          else successText = event.message;
           break;
         case "canceled":
           jobId = null;
@@ -312,7 +319,16 @@
           Конвертировать
         </button>
       {/if}
+      {#if !busy && pendingDir}
+        <button class="primary" onclick={() => void offerSave(pendingDir!)}>
+          Сохранить файлы
+        </button>
+      {/if}
     </div>
+
+    {#if !busy && pendingDir && !successText}
+      <p class="muted">Файлы готовы, выберите папку для сохранения.</p>
+    {/if}
 
     {#if busy || percent > 0}
       <div class="progress" aria-label="Ход выполнения">

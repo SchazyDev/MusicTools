@@ -64,10 +64,6 @@ pub struct ConvertParams {
     pub format: ConvertFormat,
     /// `"320"` для mp3/ogg, `"24"` для wav, `"24:8"` для flac.
     pub quality: String,
-    /// Куда сложить готовые файлы. Если не задано, они остаются во
-    /// временном каталоге (тесты и отладочные запуски).
-    #[serde(default)]
-    pub destination: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -169,18 +165,10 @@ pub async fn run_job(ctx: &JobContext, params: ConvertParams) -> JobOutcome {
 async fn execute(ctx: &JobContext, params: &ConvertParams) -> JobResult<String> {
     let files = validated_files(&params.files)?;
     let quality = normalize_quality(params.format, &params.quality)?;
-    let destination = params
-        .destination
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned);
 
-    if let Some(dir) = &destination {
-        if !Path::new(dir).is_dir() {
-            return Err(JobError::Failed(format!("Каталог не существует: {dir}")));
-        }
-    }
+    // Готовые файлы складываются во временный каталог: папку пользователь
+    // выберет после успешной конвертации.
+    let temp_dir = crate::tools::save::job_dir("convert")?;
 
     let request = serde_json::json!({
         "id": ctx.job_id(),
@@ -188,10 +176,16 @@ async fn execute(ctx: &JobContext, params: &ConvertParams) -> JobResult<String> 
         "files": files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
         "format": params.format.code(),
         "quality": quality,
-        "destination": destination,
+        "destination": temp_dir.display().to_string(),
     });
 
-    match engine::run_task(ctx, request, ctx.job_id(), true).await {
+    let outcome = engine::run_task(ctx, request, ctx.job_id(), true).await;
+
+    if !matches!(outcome, Ok(Outcome::Ok { .. })) {
+        crate::tools::save::cleanup_dir(&temp_dir);
+    }
+
+    match outcome {
         Ok(Outcome::Ok { path, message, .. }) => {
             let dir = path.ok_or_else(|| {
                 JobError::Failed("Движок не передал папку с готовыми файлами.".to_owned())

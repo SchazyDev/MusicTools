@@ -36,6 +36,10 @@
   let status = $state("");
   let errorText = $state("");
   let successText = $state("");
+  /** Готовый файл, который ждёт выбора места сохранения. */
+  let pendingPath = $state<string | null>(null);
+  /** Имя из превью на момент завершения: формат могли сменить после скачивания. */
+  let pendingName = $state("");
 
   let unlisten: (() => void) | null = null;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -109,30 +113,9 @@
   async function start(): Promise<void> {
     errorText = "";
     successText = "";
+    pendingPath = null;
+    pendingName = "";
     percent = 0;
-
-    // Пользователь выбирает место до старта: загрузка сразу пишет результат
-    // туда, и после скачивания ничего не нужно ждать.
-    let destination: string | null = null;
-    try {
-      destination = await save({
-        title: "Сохранить файл",
-        defaultPath: suggestedName(),
-        filters: [
-          {
-            name: format === "mp4" ? "Видео" : "Аудио",
-            extensions: [fileExtension()],
-          },
-        ],
-      });
-    } catch (error) {
-      errorText = describeError(error);
-      return;
-    }
-    if (!destination) {
-      status = "";
-      return;
-    }
 
     status = "Подготовка...";
     try {
@@ -140,10 +123,37 @@
         url: url.trim(),
         format,
         quality,
-        destination,
       });
     } catch (error) {
       status = "";
+      errorText = describeError(error);
+    }
+  }
+
+  /** Спрашивает место сохранения уже после успешного скачивания. */
+  async function offerSave(path: string): Promise<void> {
+    const name = pendingName || suggestedName();
+    const extension = name.split(".").pop() || fileExtension();
+    try {
+      const destination = await save({
+        title: "Сохранить файл",
+        defaultPath: name,
+        filters: [
+          {
+            name: format === "mp4" ? "Видео" : "Аудио",
+            extensions: [extension],
+          },
+        ],
+      });
+      if (!destination) {
+        pendingPath = path;
+        return;
+      }
+      successText = `Файл сохранён: ${await commands.saveDownload(path, destination)}`;
+      pendingPath = null;
+      pendingName = "";
+    } catch (error) {
+      pendingPath = path;
       errorText = describeError(error);
     }
   }
@@ -181,8 +191,10 @@
         case "ok":
           downloadJob = null;
           percent = 100;
-          status = "";
-          successText = event.message;
+          status = "Скачивание завершено.";
+          pendingName = suggestedName();
+          if (event.path) void offerSave(event.path);
+          else successText = event.message;
           break;
         case "canceled":
           downloadJob = null;
@@ -280,7 +292,16 @@
           Скачать
         </button>
       {/if}
+      {#if !busy && pendingPath}
+        <button class="primary" onclick={() => void offerSave(pendingPath!)}>
+          Сохранить файл
+        </button>
+      {/if}
     </div>
+
+    {#if !busy && pendingPath && !successText}
+      <p class="muted">Файл готов, выберите место сохранения.</p>
+    {/if}
 
     {#if busy || percent > 0}
       <div class="progress" aria-label="Ход выполнения">

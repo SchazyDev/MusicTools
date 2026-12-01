@@ -163,6 +163,18 @@ pub async fn convert_start(
     Ok(id)
 }
 
+/// Переносит готовый файл задания из временного каталога в выбранное место.
+#[tauri::command]
+pub async fn save_download(path: String, destination: String) -> IpcResult<String> {
+    crate::tools::save::save_file(&path, &destination).map_err(|e| e.to_string())
+}
+
+/// Переносит готовые файлы задания из временной папки в выбранную.
+#[tauri::command]
+pub async fn save_convert(dir: String, destination: String) -> IpcResult<String> {
+    crate::tools::save::save_dir(&dir, &destination).map_err(|e| e.to_string())
+}
+
 // ---------------------------------------------------------------------------
 // Обновления
 // ---------------------------------------------------------------------------

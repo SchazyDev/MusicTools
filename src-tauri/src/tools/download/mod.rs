@@ -60,10 +60,6 @@ pub struct DownloadParams {
     /// `"1080p"`-стиль для mp4, `"320kbps"`..`"32kbps"` для mp3,
     /// `"16bit"|"24bit"|"32bit"` для wav.
     pub quality: String,
-    /// Куда положить готовый файл. Если не задано, движок оставит результат
-    /// во временном каталоге.
-    #[serde(default)]
-    pub destination: Option<String>,
 }
 
 /// Данные предпросмотра.
@@ -245,12 +241,11 @@ pub async fn run_job(ctx: &JobContext, params: DownloadParams) -> JobOutcome {
 async fn execute(ctx: &JobContext, params: &DownloadParams) -> JobResult<DownloadResult> {
     let url = validate_url(&params.url)?.to_owned();
     let quality = normalize_quality(params.format, &params.quality)?;
-    let destination = params
-        .destination
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned);
+
+    // Результат пишется во временный каталог: место пользователь выберет
+    // после успешного скачивания.
+    let temp_dir = crate::tools::save::job_dir("download")?;
+    let target = temp_dir.join(format!("result.{}", params.format.code()));
 
     let request = serde_json::json!({
         "id": ctx.job_id(),
@@ -258,10 +253,14 @@ async fn execute(ctx: &JobContext, params: &DownloadParams) -> JobResult<Downloa
         "url": url,
         "format": params.format.code(),
         "quality": quality,
-        "destination": destination,
+        "destination": target.display().to_string(),
     });
 
     let outcome = engine::run_task(ctx, request, ctx.job_id(), true).await;
+
+    if !matches!(outcome, Ok(Outcome::Ok { .. })) {
+        crate::tools::save::cleanup_dir(&temp_dir);
+    }
 
     match outcome {
         Ok(Outcome::Ok { path, size, message }) => {
