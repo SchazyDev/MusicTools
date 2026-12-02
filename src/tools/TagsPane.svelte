@@ -60,7 +60,6 @@
 
   /** Ещё не все файлы очереди прочитаны: форма может быть заполнена не по всем. */
   const needsFill = $derived(!busy && files.some((path) => !readPaths.includes(path)));
-
   function fileName(path: string): string {
     const parts = path.split(/[\\/]/);
     return parts[parts.length - 1] || path;

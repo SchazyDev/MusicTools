@@ -1082,6 +1082,13 @@ def _read_requests():
             log(f"не удалось разобрать запрос: {exc}")
             continue
 
+        # id нужен, даже если запрос упадёт: без него Rust не узнает об ошибке
+        # и задание висит до перезапуска приложения.
+        job_id = request.get("id", 0)
+        if not isinstance(job_id, int):
+            log(f"запрос без числового id: {line[:200]}")
+            continue
+
         if request.get("op") == "cancel":
             # job_id не задан — отменяем всё, что сейчас работает.
             for event in list(_CANCEL_EVENTS.values()):
@@ -1090,8 +1097,17 @@ def _read_requests():
 
         # Каждый запрос — в отдельном потоке: Rust может отменить задание,
         # пока выполняется длительное скачивание.
-        thread = threading.Thread(target=run_request, args=(request,), daemon=True)
+        thread = threading.Thread(target=_run_guarded, args=(request, job_id), daemon=True)
         thread.start()
+
+
+def _run_guarded(request, job_id):
+    """Не даёт рабочему потоку умереть молча: любое исключение — ответ Rust."""
+    try:
+        run_request(request)
+    except Exception as exc:
+        log(f"запрос {request.get('op')} упал вне обработчика: {exc}")
+        emit({"id": job_id, "event": "error", "message": f"{type(exc).__name__}: {exc}"})
 
 
 if __name__ == "__main__":

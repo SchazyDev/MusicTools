@@ -41,10 +41,22 @@ const SCRIPT_NAME: &str = "sidecar.py";
 /// каталогу, поэтому скрипт берётся оттуда же: смешивать копии нельзя.
 pub fn script_path() -> Option<PathBuf> {
     if let Ok(dir) = sidecar::resolve_python() {
-        let candidate = dir.join("utils").join(SCRIPT_NAME);
-        if candidate.is_file() {
-            return Some(candidate);
+        // Каталог ресурсов: установка даёт `<приложение>\resources`, отладка
+        // и сборка `target\release` — его же; portable exe лежит рядом.
+        for candidate in [
+            dir.join("utils").join(SCRIPT_NAME),
+            dir.join("resources").join("utils").join(SCRIPT_NAME),
+        ] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
+    }
+
+    // Сборка не из репозитория (portable exe в `release/`): `utils/` в
+    // репозитории был бы развилкой — движок берётся только из ресурсов.
+    if !cfg!(debug_assertions) {
+        return None;
     }
 
     // Общий каталог движка в репозитории: `utils/` рядом с `src-tauri`.
@@ -234,7 +246,8 @@ pub async fn start() -> Result<(), String> {
     }
 
     let script = script_path().ok_or_else(|| {
-        "Движок скачивания не найден рядом с приложением (utils/sidecar.py). Переустановите Music Tools."
+        "Движок не найден: рядом с приложением нет resources/utils/sidecar.py. \
+         Запускайте установленную программу или portable exe рядом с каталогом resources."
             .to_owned()
     })?;
     let python = sidecar::python_executable();

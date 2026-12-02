@@ -533,7 +533,15 @@ pub fn resolve_python() -> Result<PathBuf, SidecarError> {
         .and_then(|exe| exe.parent().map(|p| p.to_owned()))
         .ok_or(SidecarError::NotFound { name: "каталог ресурсов", dev_hint: "" })?;
     let nested = exe_dir.join("resources");
-    Ok(if nested.is_dir() { nested } else { exe_dir })
+    // Чужой `resources` рядом с exe не годится: движок и встроенный Python
+    // должны лежать вместе, иначе Rust и Python — разных версий. Если полных
+    // ресурсов нет, каталогом считается сам каталог exe.
+    if nested.join("utils").join("sidecar.py").is_file()
+        && nested.join("python").join("python.exe").is_file()
+    {
+        return Ok(nested);
+    }
+    Ok(exe_dir)
 }
 
 // ---------------------------------------------------------------------------

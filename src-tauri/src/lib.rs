@@ -45,11 +45,13 @@ fn resolve_resources_dir(app: &tauri::App) -> std::path::PathBuf {
 
     for dir in &candidates {
         let nested = dir.join("resources");
-        if ["yt-dlp.exe", "ffmpeg.exe", "sidecar.py"].iter().any(|f| nested.join(f).is_file()) {
+        // Отдельного `yt-dlp.exe` недостаточно: в `release\resources` его
+        // может не быть, а лежащая там копия `utils/` — устаревшая.
+        // Признак полных ресурсов — движок и встроенный Python.
+        let full = nested.join("utils").join("sidecar.py").is_file()
+            && nested.join("python").join("python.exe").is_file();
+        if full {
             return nested;
-        }
-        if ["yt-dlp.exe", "ffmpeg.exe", "sidecar.py"].iter().any(|f| dir.join(f).is_file()) {
-            return dir.clone();
         }
     }
 
