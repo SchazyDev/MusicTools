@@ -36,8 +36,9 @@ RELEASES_API = "https://api.github.com/repos/astral-sh/python-build-standalone/r
 RUNTIME_DIR = Path(__file__).resolve().parent.parent / "src-tauri" / "resources" / "python"
 RUNTIME_MARKER = RUNTIME_DIR / "runtime.txt"
 
-#: Зависимости yt-dlp, которые нужны для обычной работы (TLS, сети).
+#: Зависимости yt-dlp и анализа, которые нужны для обычной работы (TLS, сети).
 REQUIREMENTS = [
+    "numpy",
     "yt-dlp",
     "certifi",
     "mutagen",

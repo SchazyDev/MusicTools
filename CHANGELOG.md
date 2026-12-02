@@ -5,6 +5,16 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии следуют [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [2.3.6] - 2026-12-03
+
+### Исправлено
+
+- BPM определяется с точностью до сотых, а не «плюс-минус единица». Essentia
+  размечала темп по целым числам: клик ровно на 147 BPM получал 144.4, на
+  148 — 150.8. Теперь движок уточняет период по энергии долей вокруг кандидата
+  Essentia: на синтетических треках ошибка не больше 0.06 BPM, на реальных
+  файлах из тестового набора — не больше 0.1 BPM против подписи в имени.
+
 ## [2.3.5] - 2026-12-02
 
 ### Изменено
@@ -280,7 +290,8 @@
 - Автозапуск вместе с Windows.
 - Автообновление через GitHub Releases.
 
-[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.3.5...HEAD
+[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.3.6...HEAD
+[2.3.6]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.3.6
 [2.3.5]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.3.5
 [2.3.4]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.3.4
 [2.3.3]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.3.3

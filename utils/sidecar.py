@@ -100,6 +100,16 @@ BPM_ALT_MAX = 200.0
 #: остальными программами.
 KEYFINDER_NAME = "keyfinder.exe"
 
+#: Огибающая атак для уточнения темпа: окно 1024 сэмпла, шаг 256 (~5.8 мс).
+ONSET_WINDOW = 1024
+ONSET_STEP = 256
+
+#: Во сколько раз доля дробится при поиске точного темпа (восьмые).
+BPM_DIVIDE = 8
+
+#: Частота дискретизации, в которую декодируется звук для анализа.
+NATIVE_RATE = 44100
+
 #: Диезы, которые на практике записывают бемолями.
 ENHARMONIC = {
     "A#": "Bb", "D#": "Eb", "G#": "Ab", "C#": "Db", "F#": "Gb",
@@ -687,11 +697,80 @@ def _normalize_key(note, scale):
 
 
 def _essentia_values(json_path):
-    """Достаёт темп из JSON music extractor."""
+    """Достаёт темп и целочисленную гистограмму из JSON music extractor."""
     with open(json_path, "r", encoding="utf-8") as handle:
         data = json.load(handle)
 
-    return (data.get("rhythm") or {}).get("bpm")
+    rhythm = data.get("rhythm") or {}
+    bpm = rhythm.get("bpm")
+    if not isinstance(bpm, (int, float)) or bpm <= 0:
+        return None, None
+    histogram = rhythm.get("bpm_histogram_first_peak_bpm") or {}
+    return bpm, histogram.get("mean")
+
+
+def _read_wav_samples(wav):
+    """Сэмплы 16-битного моно-WAV, который пишет ffmpeg."""
+    with open(wav, "rb") as handle:
+        data = handle.read()
+    marker = data.find(b"data")
+    if marker < 0:
+        raise RuntimeError("ffmpeg вернул WAV без данных")
+    payload = data[marker + 8:]
+    if len(payload) % 2:
+        payload = payload[:-1]
+    samples = array.array("h")
+    samples.frombytes(payload)
+    if sys.byteorder == "big":
+        samples.byteswap()
+    return samples
+
+
+def _onset_envelope(samples):
+    """Огибающая атак: рост спектра между кадрами 1024/256.
+
+    Только ради неё нужен numpy: без него темп остаётся целочисленным
+    кандидатом Essentia. Если остальные инструменты останутся без numpy,
+    обменять скорость и точность на 12 МБ установщика — решение за автором.
+    """
+    import numpy
+
+    step, window = ONSET_STEP, ONSET_WINDOW
+    if len(samples) < window * 4:
+        return None
+    data = numpy.frombuffer(samples, dtype="<i2").astype(numpy.float32)
+    frames = 1 + (len(data) - window) // step
+    index = numpy.arange(window)[None, :] + step * numpy.arange(frames)[:, None]
+    spectrum = numpy.abs(numpy.fft.rfft(data[index] * numpy.hanning(window), axis=1))
+    envelope = numpy.sum(numpy.maximum(numpy.diff(spectrum, axis=0), 0.0), axis=1)
+    envelope -= envelope.mean()
+    envelope /= numpy.sqrt((envelope ** 2).sum()) + 1e-9
+    return envelope
+
+
+def _refine_bpm(envelope, pivot):
+    """Уточняет темп около целого кандидата, на котором размечает Essentia.
+
+    Essentia строит гистограмму по целым BPM и попадает мимо: клик ровно на
+    147.0 она показывает как 144.4, а на 148.0 — как 150.8. Поэтому ищем
+    период по энергии огибающей на сетке 1/8 доли: настоящий темп даёт пик,
+    а ошибочный на 1 BPM за такт не попадает в доли.
+    """
+    import numpy
+
+    if not isinstance(pivot, (int, float)) or pivot <= 0:
+        return None
+    rate = NATIVE_RATE / ONSET_STEP
+    span = pivot * 0.02
+    bpms = numpy.arange(pivot - span, pivot + span, 0.005)
+    scores = []
+    for bpm in bpms:
+        period = 60.0 / bpm
+        positions = numpy.arange(period / BPM_DIVIDE, len(envelope) / rate, period / BPM_DIVIDE)
+        index = numpy.round(positions * rate).astype(int)
+        index = index[index < len(envelope)]
+        scores.append(envelope[index].sum() / max(1, len(index)))
+    return float(bpms[int(numpy.argmax(scores))])
 
 
 def analyze(request, job_id, cancel_event):
@@ -750,7 +829,10 @@ def analyze(request, job_id, cancel_event):
                     detail = lines[-1] if lines else "Essentia завершилась с ошибкой"
                     raise RuntimeError(detail[:300])
 
-                result["bpm"] = _round_bpm(_essentia_values(report))
+                coarse, pivot = _essentia_values(report)
+                envelope = _onset_envelope(_read_wav_samples(wav))
+                refined = _refine_bpm(envelope, pivot) if envelope is not None else None
+                result["bpm"] = _round_bpm(refined or coarse)
                 result["bpmAlt"] = _alternative_bpm(result["bpm"])
                 result["key"] = _keyfinder_key(_run_tool, keyfinder, wav, cancel_event)
                 analyzed += 1
@@ -830,6 +912,20 @@ def run_request(request):
 _CANCEL_EVENTS = {}
 
 
+def _load_numpy():
+    """Загружает numpy до старта рабочих потоков.
+
+    Импорт numpy, начатый в рабочем потоке, на Windows вешает процесс:
+    импорт ждёт главный поток, а тот ждёт `join` рабочего. Поэтому грузим
+    заранее в главном потоке; без numpy анализ считает темп по Essentia.
+    """
+    try:
+        import numpy
+    except ImportError:
+        return False
+    return "numpy" in sys.modules
+
+
 def main():
     # Все, что печатают библиотеки (yt-dlp пишет свою строку прогресса в
     # stdout), уходит в stderr: протокол — построчный JSON.
@@ -847,7 +943,7 @@ def main():
 
     log(f"сайдкар готов: Python {sys.version.split()[0]}, yt-dlp "
         f"{getattr(yt_dlp, 'version', None).__version__ if yt_dlp else 'нет'}, "
-        f"ffmpeg {BUNDLED_FFMPEG}")
+        f"ffmpeg {BUNDLED_FFMPEG}, numpy {'есть' if _load_numpy() else 'нет'}")
 
     reader = threading.Thread(target=_read_requests, daemon=True)
     reader.start()
