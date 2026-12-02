@@ -28,6 +28,7 @@ stdin/stdout строками JSON. Вся работа (yt-dlp, ffmpeg) вып�
 Диагностика пишется в stderr: Rust передаёт эти строки в журнал приложения.
 """
 
+import array
 import json
 import os
 import shutil
@@ -95,18 +96,22 @@ MAX_ANALYSIS_SECONDS = 1200
 BPM_ALT_MIN = 70.0
 BPM_ALT_MAX = 200.0
 
+#: Определитель тональности libKeyFinder (GPL-3.0), лежит в bin рядом с
+#: остальными программами.
+KEYFINDER_NAME = "keyfinder.exe"
+
 #: Диезы, которые на практике записывают бемолями.
 ENHARMONIC = {
     "A#": "Bb", "D#": "Eb", "G#": "Ab", "C#": "Db", "F#": "Gb",
 }
 
-#: Класс высоты -> Camelot. Порядок: C, C#, D, … B.
-CAMELOT_MAJOR = ["8B", "3B", "10B", "5B", "12B", "7B", "2B", "9B", "4B", "11B", "6B", "1B"]
-CAMELOT_MINOR = ["5A", "12A", "7A", "2A", "9A", "4A", "11A", "6A", "1A", "8A", "3A", "10A"]
-NOTE_TO_PC = {
-    "C": 0, "B#": 0, "C#": 1, "Db": 1, "D": 2, "D#": 3, "Eb": 3, "E": 4,
-    "Fb": 4, "E#": 5, "F": 5, "F#": 6, "Gb": 6, "G": 7, "G#": 8, "Ab": 8,
-    "A": 9, "A#": 10, "Bb": 10, "B": 11, "Cb": 11,
+#: libKeyFinder пишет бемолями; к ним же приводим имя тональности.
+NOTE_TO_SHARP = {
+    "Cb": "B", "Db": "C#", "D": "D", "Eb": "D#", "Fb": "E", "F": "F",
+    "Gb": "F#", "G": "G", "Ab": "G#", "A": "A", "Bb": "A#", "B": "B",
+}
+SHARP_TO_FLAT = {
+    "C#": "Db", "D#": "Eb", "F#": "Gb", "G#": "Ab", "A#": "Bb",
 }
 
 _out_lock = threading.Lock()
@@ -609,70 +614,96 @@ def _decode_audio(source, target, cancel_event):
 
 
 def _alternative_bpm(bpm):
-    """Второй кандидат темпа: половинный ниже 140, двойной для медленных.
-
-    Essentia выбирает один из двух темпов (для 171 может выдать 85), поэтому
-    второй вариант показываем рядом — его часто и считают настоящим.
-    """
+    """Второй кандидат темпа: половинный ниже 140, двойной для медленных."""
     if not isinstance(bpm, (int, float)) or bpm <= 0:
         return None
-    half = bpm / 2.0
-    double = bpm * 2.0
+    half, double = bpm / 2.0, bpm * 2.0
     if bpm >= 140.0 and BPM_ALT_MIN <= half <= BPM_ALT_MAX:
-        return round(half, 1)
+        return half
     if bpm < BPM_ALT_MAX and BPM_ALT_MIN <= double <= BPM_ALT_MAX:
-        return round(double, 1)
+        return double
     return None
 
 
-def _normalize_key(key_name, scale):
-    """Removes enharmonic duplicates: A# -> Bb, D# -> Eb, G# -> Ab."""
-    spelled = f"{key_name} {scale}"
-    key = spelled
-    if key_name in ENHARMONIC:
-        key = f"{ENHARMONIC[key_name]} {scale}"
-    pitch_class = NOTE_TO_PC.get(key_name)
-    camelot = None
-    if pitch_class is not None:
-        camelot = (CAMELOT_MINOR if scale == "minor" else CAMELOT_MAJOR)[pitch_class]
-    return key, camelot
+def _round_bpm(value):
+    """Округляет BPM до трёх знаков, отбрасывая нули на конце."""
+    if not isinstance(value, (int, float)) or value <= 0:
+        return None
+    return float(f"{value:.3f}".rstrip("0").rstrip("."))
+
+
+def _keyfinder_key(executor, keyfinder, wav, cancel_event):
+    """Тональность по libKeyFinder: тот же алгоритм, что в Mixxx и KeyDetector.
+
+    Экстрактор ждёт поток float32 моно, а WAV — 16-битный, поэтому разбираем
+    его срезом байтов без Python-объектов на сэмпл: длинный трек иначе
+    занимает в разы больше памяти.
+    """
+    with open(wav, "rb") as handle:
+        data = handle.read()
+    marker = data.find(b"data")
+    if marker < 0:
+        raise RuntimeError("ffmpeg вернул WAV без данных")
+    payload = data[marker + 8:]
+    if len(payload) % 2:
+        payload = payload[:-1]
+
+    pcm = array.array("h")
+    pcm.frombytes(payload)
+    if sys.byteorder == "big":
+        pcm.byteswap()
+    samples = array.array("f", pcm)
+    del pcm
+    scale_name = max(0x7FFF, max(abs(v) for v in samples))
+    for index in range(len(samples)):
+        samples[index] /= scale_name
+    if sys.byteorder == "big":
+        samples.byteswap()
+
+    raw = wav + ".f32"
+    with open(raw, "wb") as handle:
+        samples.tofile(handle)
+    del samples
+
+    try:
+        code, (out, err) = executor([keyfinder, raw, "44100"], cancel_event)
+    finally:
+        os.remove(raw)
+    if code != 0:
+        lines = err.decode("utf-8", "replace").strip().splitlines()
+        detail = lines[-1] if lines else "keyfinder завершился с ошибкой"
+        raise RuntimeError(f"keyfinder не смог определить тональность: {detail[:300]}")
+
+    parts = out.decode("utf-8", "replace").strip().split()
+    if len(parts) != 2 or parts[1] not in ("major", "minor"):
+        raise RuntimeError(f"keyfinder вернул неизвестную тональность: {out!r}")
+    return _normalize_key(parts[0], parts[1])
+
+
+def _normalize_key(note, scale):
+    """Приводит имя к привычной записи бемолями: C# -> Db, A# -> Bb."""
+    sharp = NOTE_TO_SHARP.get(note, note)
+    return f"{SHARP_TO_FLAT.get(sharp, sharp)} {scale}"
 
 
 def _essentia_values(json_path):
-    """Достаёт BPM и тональность из JSON music extractor."""
+    """Достаёт темп из JSON music extractor."""
     with open(json_path, "r", encoding="utf-8") as handle:
         data = json.load(handle)
 
-    bpm = (data.get("rhythm") or {}).get("bpm")
-    if not isinstance(bpm, (int, float)) or bpm <= 0:
-        bpm = None
-
-    # Essentia выбирает один из двух темпа: полный и половинный. Человек
-    # для 171 почти всегда считает 171, а не 85, поэтому меньший вариант
-    # показываем как альтернативу, чтобы его не путали с ошибкой.
-    bpm_alt = None
-    if bpm is not None:
-        half = bpm / 2.0
-        if BPM_ALT_MIN <= half <= BPM_ALT_MAX:
-            bpm_alt = round(half, 1)
-
-    tonal = data.get("tonal") or {}
-    key_name = str(tonal.get("key_key") or "").strip()
-    scale = str(tonal.get("key_scale") or "").strip().lower()
-    key = None
-    camelot = None
-    if key_name and scale in ("major", "minor"):
-        key, camelot = _normalize_key(key_name, scale)
-    return bpm, bpm_alt, key, camelot
+    return (data.get("rhythm") or {}).get("bpm")
 
 
 def analyze(request, job_id, cancel_event):
     files = [str(item) for item in request.get("files") or []]
     extractor = str(request.get("extractor") or "").strip()
+    keyfinder = str(request.get("keyfinder") or "").strip()
     if not files:
         raise ValueError("Выберите файлы для анализа.")
     if not extractor or not os.path.isfile(extractor):
         raise RuntimeError("Essentia не найдена. Переустановите Music Tools.")
+    if not keyfinder or not os.path.isfile(keyfinder):
+        raise RuntimeError("Определитель тональности не найден. Переустановите Music Tools.")
     for path in files:
         if not os.path.isfile(path):
             raise RuntimeError(f"Файл не найден: {path}")
@@ -704,7 +735,6 @@ def analyze(request, job_id, cancel_event):
                 "bpm": None,
                 "bpmAlt": None,
                 "key": None,
-                "camelot": None,
                 "error": None,
             }
             try:
@@ -720,7 +750,9 @@ def analyze(request, job_id, cancel_event):
                     detail = lines[-1] if lines else "Essentia завершилась с ошибкой"
                     raise RuntimeError(detail[:300])
 
-                result["bpm"], result["bpmAlt"], result["key"], result["camelot"] = _essentia_values(report)
+                result["bpm"] = _round_bpm(_essentia_values(report))
+                result["bpmAlt"] = _alternative_bpm(result["bpm"])
+                result["key"] = _keyfinder_key(_run_tool, keyfinder, wav, cancel_event)
                 analyzed += 1
             except CancelException:
                 raise

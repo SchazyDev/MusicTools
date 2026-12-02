@@ -120,7 +120,6 @@ export interface AnalysisResult {
   /** Ближайший к BPM половинный/двойной темп; `null`, если он не в пределах 70–200. */
   bpmAlt: number | null;
   key: string | null;
-  camelot: string | null;
   error: string | null;
 }
 

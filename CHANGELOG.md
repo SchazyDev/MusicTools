@@ -5,6 +5,16 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии следуют [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [2.3.5] - 2026-12-02
+
+### Изменено
+
+- Тональность определяет libKeyFinder — та же библиотека, что в Mixxx и в
+  плагине KeyDetector для DAW. Прежний определитель путал мажор с
+  параллельным минором. Темп по-прежнему считает Essentia.
+- BPM показывается точно, до трёх знаков без лишних нулей: `149.5`, `130`.
+- Из таблицы убраны Camelot-коды (8A, 11B): осталась только тональность.
+
 ## [2.3.4] - 2026-12-02
 
 ### Добавлено
@@ -270,7 +280,8 @@
 - Автозапуск вместе с Windows.
 - Автообновление через GitHub Releases.
 
-[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.3.4...HEAD
+[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.3.5...HEAD
+[2.3.5]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.3.5
 [2.3.4]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.3.4
 [2.3.3]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.3.3
 [2.3.2]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.3.2

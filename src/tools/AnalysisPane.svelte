@@ -239,14 +239,18 @@
                 <td colspan="2" class="error">{row.error}</td>
               {:else}
                 <td>
-                  {row.bpm === null ? "—" : Math.round(row.bpm)}
-                  {#if row.bpmAlt !== null}
-                    <span class="muted" title="Essentia иногда выбирает половинный темп">
-                      · также {Math.round(row.bpmAlt)}
-                    </span>
+                  {#if row.bpm === null}
+                    —
+                  {:else}
+                    {row.bpm}
+                    {#if row.bpmAlt !== null}
+                      <span class="muted" title="Второй кандидат: ритм можно считать вдвое быстрее или медленнее">
+                        · также {row.bpmAlt}
+                      </span>
+                    {/if}
                   {/if}
                 </td>
-                <td>{row.key ? `${row.key} · ${row.camelot}` : "—"}</td>
+                <td>{row.key ?? "—"}</td>
               {/if}
             </tr>
           {/each}
