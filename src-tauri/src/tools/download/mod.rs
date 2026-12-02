@@ -256,7 +256,7 @@ async fn execute(ctx: &JobContext, params: &DownloadParams) -> JobResult<Downloa
         "destination": target.display().to_string(),
     });
 
-    let outcome = engine::run_task(ctx, request, ctx.job_id(), true).await;
+    let outcome = engine::run_task(ctx, request, ctx.job_id()).await;
 
     if !matches!(outcome, Ok(Outcome::Ok { .. })) {
         crate::tools::save::cleanup_dir(&temp_dir);

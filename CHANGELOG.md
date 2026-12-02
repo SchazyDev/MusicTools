@@ -5,6 +5,18 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии следуют [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [2.3.1] - 2026-12-02
+
+### Исправлено
+
+- Анализ BPM и тональности переведён на Essentia — официальную Windows-сборку
+  music extractor. Прежний самописный алгоритм часто ошибался в темпе и
+  тональности.
+- Звук перед анализом декодируется в WAV через ffmpeg: на mp3-входе Essentia
+  иногда определяла темп неверно.
+- Исправлена отмена заданий движка: после нажатия «Отмена» задание больше не
+  зависает в ожидании ответа.
+
 ## [2.3.0] - 2026-12-02
 
 ### Добавлено
@@ -216,7 +228,8 @@
 - Автозапуск вместе с Windows.
 - Автообновление через GitHub Releases.
 
-[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.3.1...HEAD
+[2.3.1]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.3.1
 [2.3.0]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.3.0
 [2.2.0]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.2.0
 [2.1.1]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.1.1

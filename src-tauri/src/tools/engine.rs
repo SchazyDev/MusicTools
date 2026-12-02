@@ -1,8 +1,8 @@
-//! Python-движок скачивания и конвертации.
+//! Python-движок скачивания, конвертации и анализа.
 //!
-//! Скачивание и конвертация вынесены в скрипт `utils/sidecar.py` — это тот же
-//! код из `core/`, что использовала PyQt-версия 1.1.0. Rust-оболочка запускает
-//! скрипт встроенным Python и общается с ним строками JSON:
+//! Скачивание, конвертация и анализ вынесены в скрипт `utils/sidecar.py` — это
+//! тот же код из `core/`, что использовала PyQt-версия 1.1.0. Rust-оболочка
+//! запускает скрипт встроенным Python и общается с ним строками JSON:
 //!
 //! * запрос — одна строка stdin (`{"id": 1, "op": "download", ...}`);
 //! * ответы — строки stdout (`{"id": 1, "event": "progress", "percent": 42}`);
@@ -84,6 +84,8 @@ pub struct Event {
     pub preview: Option<PreviewData>,
     #[serde(default)]
     pub result: Option<serde_json::Value>,
+    #[serde(default)]
+    pub data: Option<serde_json::Value>,
 }
 
 /// Данные предпросмотра в том виде, в каком их отдаёт скрипт.
@@ -387,7 +389,6 @@ pub(crate) async fn run_task(
     ctx: &JobContext,
     request: serde_json::Value,
     job_id: u64,
-    allow_cancel: bool,
 ) -> JobResult<Outcome> {
     ensure_started().await.map_err(JobError::Failed)?;
     let guard = acquire().await?;
@@ -419,10 +420,6 @@ pub(crate) async fn run_task(
             continue;
         }
 
-        if allow_cancel && ctx.is_cancelled() {
-            continue;
-        }
-
         match event.event.as_str() {
             "progress" => {
                 if let Some(percent) = event.percent {
@@ -432,6 +429,11 @@ pub(crate) async fn run_task(
             "status" => {
                 if let Some(message) = event.message {
                     ctx.status(message);
+                }
+            }
+            "data" => {
+                if let Some(data) = event.data {
+                    ctx.data(data);
                 }
             }
             "ok" => {
@@ -604,7 +606,7 @@ mod tests {
             "format": "mp3",
             "quality": "320kbps",
         });
-        let outcome = run_task(&ctx, request, ctx.job_id(), true).await;
+        let outcome = run_task(&ctx, request, ctx.job_id()).await;
         let elapsed = started.elapsed();
         shutdown().await;
         println!("outcome: {outcome:?} за {elapsed:?}");

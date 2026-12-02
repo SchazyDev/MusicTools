@@ -1,24 +1,22 @@
-//! Анализ медиафайлов: темп (BPM) и тональность.
+//! Анализ медиафайлов: темп и тональность.
 //!
-//! В отличие от скачивания и конвертации, анализ не обращается к Python:
-//! звук декодируется `ffmpeg`, а темп и тональность считаются в Rust
-//! ([`dsp`]). Поэтому новая зависимость не увеличивает установку на сотни
-//! мегабайт и работает после автообновления одного exe.
+//! Считает Essentia — официальная Windows-сборка music extractor. Она встроена
+//! в exe и распаковывается при первом запуске, поэтому автообновление одного
+//! exe продолжает работать. Запускает её Python-движок (`utils/sidecar.py`),
+//! как и остальные звуковые инструменты.
 
-pub mod dsp;
-
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncReadExt;
 
-use crate::jobs::{JobContext, JobError, JobOutcome, JobResult};
-use crate::tools::sidecar::{self, ResolvedSidecar, SidecarName};
+use crate::jobs::{JobContext, JobError, JobOutcome};
+use crate::tools::engine;
 
-/// Больше десяти минут не анализируем: темп и тональность дальше не меняются,
-/// а память и время растут линейно.
-pub const MAX_ANALYSIS_SECONDS: u32 = 600;
+/// Официальная сборка Essentia 2.1 beta2 для Windows (32-бит, ~20 МБ).
+const EXTRACTOR: &[u8] = include_bytes!("../../../essentia/streaming_extractor_music.exe");
+
+/// Версия встроенной сборки: по ней решается, распаковывать ли exe заново.
+const EXTRACTOR_BUILD: &str = "2.1_beta2-1-ge3940c0";
 
 /// Параметры задания из IPC.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,203 +24,55 @@ pub struct AnalysisParams {
     pub files: Vec<String>,
 }
 
-/// Результат одного файла; приходит в событии `data`.
-#[derive(Debug, Clone, Serialize)]
-pub struct AnalysisResult {
-    pub file: String,
-    pub name: String,
-    /// `None`, если темп не удалось определить (тишина, речь, короткий файл).
-    pub bpm: Option<f32>,
-    pub key: Option<String>,
-    pub camelot: Option<String>,
-    pub error: Option<String>,
-}
-
 /// Выполняет задание анализа.
 pub async fn run_job(ctx: &JobContext, params: AnalysisParams) -> JobOutcome {
-    match execute(ctx, &params).await {
-        Ok((analyzed, failed)) => {
-            let mut message = format!("Проанализировано файлов: {analyzed}");
-            if failed > 0 {
-                message.push_str(&format!(", с ошибками: {failed}"));
-            }
-            JobOutcome::ok(message)
-        }
+    if params.files.is_empty() {
+        return JobOutcome::failed("Выберите файлы для анализа.");
+    }
+    let extractor = match extractor_path() {
+        Ok(path) => path,
+        Err(message) => return JobOutcome::failed(message),
+    };
+
+    let request = serde_json::json!({
+        "id": ctx.job_id(),
+        "op": "analysis",
+        "files": params.files,
+        "extractor": extractor.display().to_string(),
+    });
+
+    match engine::run_task(ctx, request, ctx.job_id()).await {
+        Ok(engine::Outcome::Ok { message, .. }) => JobOutcome::ok(message),
+        Ok(engine::Outcome::Canceled) => JobOutcome::Canceled,
+        Ok(engine::Outcome::Failed(message)) => JobOutcome::failed(message),
         Err(JobError::Cancelled) => JobOutcome::Canceled,
         Err(JobError::Failed(message)) => JobOutcome::failed(message),
     }
 }
 
-async fn execute(ctx: &JobContext, params: &AnalysisParams) -> JobResult<(usize, usize)> {
-    if params.files.is_empty() {
-        return Err(JobError::Failed("Выберите файлы для анализа.".to_owned()));
+/// Распаковывает встроенный экстрактор в `%LOCALAPPDATA%\MusicTools\bin`.
+///
+/// Размер — единственная проверка: содержимое задано при сборке, а запись
+/// идёт заново, если файл обрезан или остался от прерванной записи.
+fn extractor_path() -> Result<PathBuf, String> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("MusicTools").join("bin");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("не удалось создать каталог для Essentia: {e}"))?;
+
+    let path = dir.join("essentia_extractor.exe");
+    let marker = dir.join("essentia_extractor.version");
+    let current = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+    let build = std::fs::read_to_string(&marker).unwrap_or_default();
+    if current != EXTRACTOR.len() as u64 || build.trim() != EXTRACTOR_BUILD {
+        std::fs::write(&path, EXTRACTOR)
+            .map_err(|e| format!("не удалось распаковать Essentia: {e}"))?;
+        std::fs::write(&marker, EXTRACTOR_BUILD)
+            .map_err(|e| format!("не удалось записать версию Essentia: {e}"))?;
     }
-    let ffmpeg = sidecar::resolve(SidecarName::Ffmpeg)
-        .map_err(|e| JobError::Failed(format!("ffmpeg не найден: {e}")))?;
-
-    let total = params.files.len();
-    let mut analyzed = 0usize;
-    let mut failures: Vec<String> = Vec::new();
-
-    for (index, raw) in params.files.iter().enumerate() {
-        ctx.check_cancel()?;
-        let path = PathBuf::from(raw);
-        let name = path
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or(raw)
-            .to_owned();
-        let base = |part: f32| {
-            (((index as f32 + part) / total as f32) * 100.0).min(99.0) as u8
-        };
-
-        ctx.status(format!("Анализ файла {}/{}: {name}", index + 1, total));
-        ctx.progress(base(0.0));
-
-        let result = match decode(ctx, &ffmpeg, &path).await {
-            Ok(samples) => {
-                ctx.progress(base(0.4));
-                let bpm = dsp::detect_bpm(&samples);
-                ctx.check_cancel()?;
-                ctx.progress(base(0.7));
-                let key = dsp::detect_key(&samples);
-                AnalysisResult {
-                    file: raw.clone(),
-                    name: name.clone(),
-                    bpm,
-                    key: key.as_ref().map(|found| found.name.clone()),
-                    camelot: key.map(|found| found.camelot),
-                    error: None,
-                }
-            }
-            Err(JobError::Cancelled) => return Err(JobError::Cancelled),
-            Err(JobError::Failed(message)) => AnalysisResult {
-                file: raw.clone(),
-                name: name.clone(),
-                bpm: None,
-                key: None,
-                camelot: None,
-                error: Some(message),
-            },
-        };
-
-        if result.error.is_none() {
-            analyzed += 1;
-        } else if let Some(error) = &result.error {
-            failures.push(format!("{name}: {error}"));
-        }
-        ctx.data(serde_json::to_value(&result).unwrap_or_default());
-    }
-
-    if analyzed == 0 {
-        return Err(JobError::Failed(if failures.is_empty() {
-            "Не удалось проанализировать файлы.".to_owned()
-        } else {
-            failures.join("\n")
-        }));
-    }
-    ctx.progress(100);
-    Ok((analyzed, failures.len()))
-}
-
-/// Декодирует файл в моно PCM с частотой [`dsp::SAMPLE_RATE`].
-async fn decode(
-    ctx: &JobContext,
-    ffmpeg: &ResolvedSidecar,
-    path: &Path,
-) -> JobResult<Vec<f32>> {
-    let mut command = ffmpeg.command();
-    command = command
-        .arg("-nostdin")
-        .arg("-v")
-        .arg("error")
-        .arg("-t")
-        .arg(MAX_ANALYSIS_SECONDS.to_string())
-        .arg("-i")
-        .arg(path.to_string_lossy().into_owned())
-        .arg("-f")
-        .arg("s16le")
-        .arg("-ac")
-        .arg("1")
-        .arg("-ar")
-        .arg(dsp::SAMPLE_RATE.to_string())
-        .arg("-");
-
-    let mut child = command
-        .build()
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| JobError::Failed(format!("не удалось запустить ffmpeg: {e}")))?;
-
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| JobError::Failed("нет вывода ffmpeg".to_owned()))?;
-    let mut stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| JobError::Failed("нет вывода ошибок ffmpeg".to_owned()))?;
-    let stderr_task = tokio::spawn(async move {
-        let mut data = Vec::new();
-        let _ = stderr.read_to_end(&mut data).await;
-        String::from_utf8_lossy(&data).into_owned()
-    });
-
-    let mut buffer = vec![0u8; 64 * 1024];
-    let mut samples: Vec<f32> = Vec::new();
-    let mut pending: Option<u8> = None;
-    loop {
-        if ctx.is_cancelled() {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            return Err(JobError::Cancelled);
-        }
-        let read = match stdout.read(&mut buffer).await {
-            Ok(0) => break,
-            Ok(read) => read,
-            Err(e) => {
-                let _ = child.kill().await;
-                return Err(JobError::Failed(format!("ошибка чтения звука: {e}")));
-            }
-        };
-        let chunk = &buffer[..read];
-        let mut index = 0;
-        if let Some(high) = pending.take() {
-            samples.push(i16::from_le_bytes([high, chunk[0]]) as f32 / 32768.0);
-            index = 1;
-        }
-        while index + 1 < read {
-            samples.push(
-                i16::from_le_bytes([chunk[index], chunk[index + 1]]) as f32 / 32768.0,
-            );
-            index += 2;
-        }
-        if index < read {
-            pending = Some(chunk[index]);
-        }
-    }
-
-    let status = child
-        .wait()
-        .await
-        .map_err(|e| JobError::Failed(format!("ffmpeg не завершился: {e}")))?;
-    let stderr_text = stderr_task.await.unwrap_or_default();
-    if !status.success() {
-        let detail = stderr_text
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .last()
-            .map(|line| line.trim())
-            .unwrap_or("ffmpeg завершился с ошибкой");
-        let detail: String = detail.chars().take(300).collect();
-        return Err(JobError::Failed(format!("ffmpeg не смог прочитать файл: {detail}")));
-    }
-    if samples.is_empty() {
-        return Err(JobError::Failed("в файле нет звуковой дорожки".to_owned()));
-    }
-    Ok(samples)
+    Ok(path)
 }
 
 #[cfg(test)]
@@ -230,18 +80,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn result_serializes_without_values_as_null() {
-        let result = AnalysisResult {
-            file: "C:\\music\\song.mp3".to_owned(),
-            name: "song.mp3".to_owned(),
-            bpm: None,
-            key: None,
-            camelot: None,
-            error: Some("нет звука".to_owned()),
-        };
-        let json = serde_json::to_value(result).expect("сериализация");
-        assert!(json["bpm"].is_null());
-        assert_eq!(json["error"], "нет звука");
+    fn embedded_extractor_is_present() {
+        assert!(EXTRACTOR.len() > 1_000_000, "Essentia не встроена в exe");
     }
 
     #[tokio::test]

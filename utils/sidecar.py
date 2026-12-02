@@ -13,8 +13,9 @@ stdin/stdout строками JSON. Вся работа (yt-dlp, ffmpeg) вып�
     {"id": 2, "op": "preview", "url": "..."}
     {"id": 3, "op": "convert", "files": ["..."], "format": "mp3",
      "quality": "320", "destination": null}
-    {"id": 4, "op": "cancel"}
-    {"id": 5, "op": "ping"}
+    {"id": 4, "op": "analysis", "files": ["..."], "extractor": "..."}
+    {"id": 5, "op": "cancel"}
+    {"id": 6, "op": "ping"}
 
 Ответы в stdout — по строке на событие::
 
@@ -29,6 +30,8 @@ stdin/stdout строками JSON. Вся работа (yt-dlp, ffmpeg) вып�
 
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -83,6 +86,18 @@ AUDIO_SELECTOR = "bestaudio[protocol!=m3u8_native]/bestaudio/best"
 MP3_BITRATES = [320, 256, 224, 192, 160, 128, 112, 96, 80, 64, 56, 48, 40, 32]
 WAV_DEPTHS = [16, 24, 32]
 MIN_HEIGHT = 144
+
+#: Дольше десяти минут не анализируем: темп и тональность дальше не меняются.
+MAX_ANALYSIS_SECONDS = 600
+
+#: Класс высоты -> Camelot. Порядок: C, C#, D, … B.
+CAMELOT_MAJOR = ["8B", "3B", "10B", "5B", "12B", "7B", "2B", "9B", "4B", "11B", "6B", "1B"]
+CAMELOT_MINOR = ["5A", "12A", "7A", "2A", "9A", "4A", "11A", "6A", "1A", "8A", "3A", "10A"]
+NOTE_TO_PC = {
+    "C": 0, "B#": 0, "C#": 1, "Db": 1, "D": 2, "D#": 3, "Eb": 3, "E": 4,
+    "Fb": 4, "E#": 5, "F": 5, "F#": 6, "Gb": 6, "G": 7, "G#": 8, "Ab": 8,
+    "A": 9, "A#": 10, "Bb": 10, "B": 11, "Cb": 11,
+}
 
 _out_lock = threading.Lock()
 
@@ -537,6 +552,135 @@ def convert(request, job_id, cancel_event):
 
 
 # ---------------------------------------------------------------------------
+# Анализ: BPM и тональность через Essentia
+# ---------------------------------------------------------------------------
+
+def _run_tool(args, cancel_event):
+    """Запускает дочерний процесс и убивает его при отмене задания."""
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    process = subprocess.Popen(
+        args,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        creationflags=creationflags,
+    )
+    while process.poll() is None:
+        if cancel_event.is_set():
+            process.kill()
+            try:
+                process.communicate(timeout=5)
+            except Exception:
+                pass
+            raise CancelException("Отменено пользователем")
+        time.sleep(0.1)
+    return process.returncode, process.communicate()
+
+
+def _decode_audio(source, target, cancel_event):
+    """Декодирует первые 10 минут в моно WAV: Essentia читает WAV надёжнее."""
+    code, (_out, err) = _run_tool([
+        BUNDLED_FFMPEG,
+        "-nostdin", "-v", "error",
+        "-t", str(MAX_ANALYSIS_SECONDS),
+        "-i", source,
+        "-vn", "-ac", "1", "-ar", "44100", "-c:a", "pcm_s16le",
+        "-y", target,
+    ], cancel_event)
+    if code != 0:
+        lines = err.decode("utf-8", "replace").strip().splitlines()
+        detail = lines[-1] if lines else "ffmpeg завершился с ошибкой"
+        raise RuntimeError(f"ffmpeg не смог прочитать файл: {detail[:300]}")
+
+
+def _essentia_values(json_path):
+    """Достаёт BPM и тональность из JSON music extractor."""
+    with open(json_path, "r", encoding="utf-8") as handle:
+        data = json.load(handle)
+
+    bpm = (data.get("rhythm") or {}).get("bpm")
+    if not isinstance(bpm, (int, float)) or bpm <= 0:
+        bpm = None
+
+    tonal = data.get("tonal") or {}
+    key_name = str(tonal.get("key_key") or "").strip()
+    scale = str(tonal.get("key_scale") or "").strip().lower()
+    key = None
+    camelot = None
+    if key_name and scale in ("major", "minor"):
+        pitch_class = NOTE_TO_PC.get(key_name)
+        if pitch_class is not None:
+            key = f"{key_name} {scale}"
+            camelot = (CAMELOT_MINOR if scale == "minor" else CAMELOT_MAJOR)[pitch_class]
+    return bpm, key, camelot
+
+
+def analyze(request, job_id, cancel_event):
+    files = [str(item) for item in request.get("files") or []]
+    extractor = str(request.get("extractor") or "").strip()
+    if not files:
+        raise ValueError("Выберите файлы для анализа.")
+    if not extractor or not os.path.isfile(extractor):
+        raise RuntimeError("Essentia не найдена. Переустановите Music Tools.")
+
+    total = len(files)
+    analyzed = 0
+    failures = []
+    temp_dir = tempfile.mkdtemp(prefix="music_tools_analysis_")
+    try:
+        for index, source in enumerate(files):
+            if cancel_event.is_set():
+                raise CancelException("Отменено пользователем")
+
+            name = os.path.basename(source)
+            emit({"id": job_id, "event": "status",
+                  "message": f"Анализ файла {index + 1}/{total}: {name}"})
+            emit({"id": job_id, "event": "progress",
+                  "percent": int(index / total * 100)})
+
+            result = {
+                "file": source,
+                "name": name,
+                "bpm": None,
+                "key": None,
+                "camelot": None,
+                "error": None,
+            }
+            try:
+                wav = os.path.join(temp_dir, f"{index}.wav")
+                report = os.path.join(temp_dir, f"{index}.json")
+                _decode_audio(source, wav, cancel_event)
+                emit({"id": job_id, "event": "progress",
+                      "percent": int((index + 0.4) / total * 100)})
+
+                code, (_out, err) = _run_tool([extractor, wav, report], cancel_event)
+                if code != 0:
+                    lines = err.decode("utf-8", "replace").strip().splitlines()
+                    detail = lines[-1] if lines else "Essentia завершилась с ошибкой"
+                    raise RuntimeError(detail[:300])
+
+                result["bpm"], result["key"], result["camelot"] = _essentia_values(report)
+                analyzed += 1
+            except CancelException:
+                raise
+            except Exception as exc:
+                result["error"] = str(exc)
+                failures.append(f"{name}: {exc}")
+
+            emit({"id": job_id, "event": "data", "data": result})
+            emit({"id": job_id, "event": "progress",
+                  "percent": int((index + 1) / total * 100)})
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+    if analyzed == 0:
+        raise RuntimeError("\n".join(failures) or "Не удалось проанализировать файлы.")
+    message = f"Проанализировано файлов: {analyzed}"
+    if failures:
+        message += f", с ошибками: {len(failures)}"
+    return {"message": message}
+
+
+# ---------------------------------------------------------------------------
 # Главный цикл
 # ---------------------------------------------------------------------------
 
@@ -569,6 +713,9 @@ def run_request(request):
             result = convert(request, job_id, cancel_event)
             emit({"id": job_id, "event": "ok", "path": result["path"],
                   "message": result["message"]})
+        elif op == "analysis":
+            result = analyze(request, job_id, cancel_event)
+            emit({"id": job_id, "event": "ok", "message": result["message"]})
         else:
             raise ValueError(f"неизвестная операция: {op}")
 
