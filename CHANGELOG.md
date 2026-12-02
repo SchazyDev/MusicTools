@@ -5,8 +5,21 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии следуют [Semantic Versioning](https://semver.org/lang/ru/).
 
-## [2.3.3] - 2026-12-02
+## [2.3.4] - 2026-12-02
 
+### Добавлено
+
+- В колонке BPM показывается альтернативный темп: `· также 85`. Essentia
+  выбирает один из двух темпов (для трека 171 BPM она может вернуть 85, для
+  85 — 170), и второй вариант раньше выглядел ошибкой. Для темпа 128–136
+  альтернативы нет — второй вариант вне привычного диапазона 70–200.
+
+### Изменено
+
+- Тональности с диезами записываются по-человечески: A# → Bb, D# → Eb,
+  G# → Ab, C# → Db, F# → Gb. Код Camelot не меняется.
+
+## [2.3.3] - 2026-12-02
 ### Исправлено
 
 - Анализ BPM и тональности больше не завершается ошибкой «Essentia не найдена»
@@ -257,7 +270,8 @@
 - Автозапуск вместе с Windows.
 - Автообновление через GitHub Releases.
 
-[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.3.3...HEAD
+[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.3.4...HEAD
+[2.3.4]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.3.4
 [2.3.3]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.3.3
 [2.3.2]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.3.2
 [2.3.1]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.3.1

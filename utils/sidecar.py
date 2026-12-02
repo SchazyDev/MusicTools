@@ -90,6 +90,16 @@ MIN_HEIGHT = 144
 #: Дольше двадцати минут не анализируем: этого хватает для устойчивого темпа.
 MAX_ANALYSIS_SECONDS = 1200
 
+#: Профиль Essentia может выбрать половинный темп; альтернативу показываем,
+#: только если она похожа на настоящий темп.
+BPM_ALT_MIN = 70.0
+BPM_ALT_MAX = 200.0
+
+#: Диезы, которые на практике записывают бемолями.
+ENHARMONIC = {
+    "A#": "Bb", "D#": "Eb", "G#": "Ab", "C#": "Db", "F#": "Gb",
+}
+
 #: Класс высоты -> Camelot. Порядок: C, C#, D, … B.
 CAMELOT_MAJOR = ["8B", "3B", "10B", "5B", "12B", "7B", "2B", "9B", "4B", "11B", "6B", "1B"]
 CAMELOT_MINOR = ["5A", "12A", "7A", "2A", "9A", "4A", "11A", "6A", "1A", "8A", "3A", "10A"]
@@ -598,6 +608,36 @@ def _decode_audio(source, target, cancel_event):
         raise RuntimeError(f"ffmpeg не смог прочитать файл: {detail[:300]}")
 
 
+def _alternative_bpm(bpm):
+    """Второй кандидат темпа: половинный ниже 140, двойной для медленных.
+
+    Essentia выбирает один из двух темпов (для 171 может выдать 85), поэтому
+    второй вариант показываем рядом — его часто и считают настоящим.
+    """
+    if not isinstance(bpm, (int, float)) or bpm <= 0:
+        return None
+    half = bpm / 2.0
+    double = bpm * 2.0
+    if bpm >= 140.0 and BPM_ALT_MIN <= half <= BPM_ALT_MAX:
+        return round(half, 1)
+    if bpm < BPM_ALT_MAX and BPM_ALT_MIN <= double <= BPM_ALT_MAX:
+        return round(double, 1)
+    return None
+
+
+def _normalize_key(key_name, scale):
+    """Removes enharmonic duplicates: A# -> Bb, D# -> Eb, G# -> Ab."""
+    spelled = f"{key_name} {scale}"
+    key = spelled
+    if key_name in ENHARMONIC:
+        key = f"{ENHARMONIC[key_name]} {scale}"
+    pitch_class = NOTE_TO_PC.get(key_name)
+    camelot = None
+    if pitch_class is not None:
+        camelot = (CAMELOT_MINOR if scale == "minor" else CAMELOT_MAJOR)[pitch_class]
+    return key, camelot
+
+
 def _essentia_values(json_path):
     """Достаёт BPM и тональность из JSON music extractor."""
     with open(json_path, "r", encoding="utf-8") as handle:
@@ -607,17 +647,23 @@ def _essentia_values(json_path):
     if not isinstance(bpm, (int, float)) or bpm <= 0:
         bpm = None
 
+    # Essentia выбирает один из двух темпа: полный и половинный. Человек
+    # для 171 почти всегда считает 171, а не 85, поэтому меньший вариант
+    # показываем как альтернативу, чтобы его не путали с ошибкой.
+    bpm_alt = None
+    if bpm is not None:
+        half = bpm / 2.0
+        if BPM_ALT_MIN <= half <= BPM_ALT_MAX:
+            bpm_alt = round(half, 1)
+
     tonal = data.get("tonal") or {}
     key_name = str(tonal.get("key_key") or "").strip()
     scale = str(tonal.get("key_scale") or "").strip().lower()
     key = None
     camelot = None
     if key_name and scale in ("major", "minor"):
-        pitch_class = NOTE_TO_PC.get(key_name)
-        if pitch_class is not None:
-            key = f"{key_name} {scale}"
-            camelot = (CAMELOT_MINOR if scale == "minor" else CAMELOT_MAJOR)[pitch_class]
-    return bpm, key, camelot
+        key, camelot = _normalize_key(key_name, scale)
+    return bpm, bpm_alt, key, camelot
 
 
 def analyze(request, job_id, cancel_event):
@@ -656,6 +702,7 @@ def analyze(request, job_id, cancel_event):
                 "file": source,
                 "name": name,
                 "bpm": None,
+                "bpmAlt": None,
                 "key": None,
                 "camelot": None,
                 "error": None,
@@ -673,13 +720,16 @@ def analyze(request, job_id, cancel_event):
                     detail = lines[-1] if lines else "Essentia завершилась с ошибкой"
                     raise RuntimeError(detail[:300])
 
-                result["bpm"], result["key"], result["camelot"] = _essentia_values(report)
+                result["bpm"], result["bpmAlt"], result["key"], result["camelot"] = _essentia_values(report)
                 analyzed += 1
             except CancelException:
                 raise
             except Exception as exc:
                 result["error"] = str(exc)
                 failures.append(f"{name}: {exc}")
+
+            if result["bpmAlt"] is None and result["bpm"] is not None:
+                result["bpmAlt"] = _alternative_bpm(result["bpm"])
 
             emit({"id": job_id, "event": "data", "data": result})
             emit({"id": job_id, "event": "progress",

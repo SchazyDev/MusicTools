@@ -238,7 +238,14 @@
               {#if row.error}
                 <td colspan="2" class="error">{row.error}</td>
               {:else}
-                <td>{row.bpm === null ? "—" : Math.round(row.bpm)}</td>
+                <td>
+                  {row.bpm === null ? "—" : Math.round(row.bpm)}
+                  {#if row.bpmAlt !== null}
+                    <span class="muted" title="Essentia иногда выбирает половинный темп">
+                      · также {Math.round(row.bpmAlt)}
+                    </span>
+                  {/if}
+                </td>
                 <td>{row.key ? `${row.key} · ${row.camelot}` : "—"}</td>
               {/if}
             </tr>
