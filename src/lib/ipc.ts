@@ -11,7 +11,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 // Типы, зеркалящие Rust-структуры
 // ---------------------------------------------------------------------------
 
-export type ToolKind = "download" | "convert" | "analysis" | "about";
+export type ToolKind = "download" | "convert" | "analysis" | "tags" | "about";
 
 /** `ToolDescriptor` из `src-tauri/src/tools_registry.rs` (snake_case). */
 export interface ToolDescriptor {
@@ -124,6 +124,47 @@ export interface AnalysisResult {
 }
 
 // ---------------------------------------------------------------------------
+// Теги (`src-tauri/src/tools/tags/mod.rs`)
+// ---------------------------------------------------------------------------
+
+/** Параметры чтения тегов: очередь локальных файлов. */
+export interface TagsReadParams {
+  files: string[];
+}
+
+export type TagField =
+  | "title"
+  | "artist"
+  | "album"
+  | "album_artist"
+  | "date"
+  | "genre"
+  | "track";
+
+/** Значения формы: пустая строка — тег удалить. */
+export type TagFields = Record<TagField, string | number | null>;
+
+/** Параметры записи: одни поля на всю очередь. */
+export interface TagsWriteParams {
+  files: string[];
+  fields: TagFields;
+}
+
+/** `TagRow`: теги одного файла; `error` — файл прочитать/записать не удалось. */
+export interface TagRow {
+  file: string;
+  name: string;
+  title: string;
+  artist: string;
+  album: string;
+  album_artist: string;
+  date: string;
+  genre: string;
+  track: number | null;
+  error: string | null;
+}
+
+// ---------------------------------------------------------------------------
 // Обновления (`src-tauri/src/update/mod.rs`)
 // ---------------------------------------------------------------------------
 
@@ -185,6 +226,12 @@ export const commands = {
   /** Запускает анализ темпа и тональности, возвращает job_id. */
   analysisStart: (params: AnalysisParams): Promise<number> =>
     invoke<number>("analysis_start", { params }),
+  /** Запускает чтение тегов; строки приходят событием `data`. */
+  tagsRead: (params: TagsReadParams): Promise<number> =>
+    invoke<number>("tags_read", { params }),
+  /** Запускает запись тегов, возвращает job_id. */
+  tagsWrite: (params: TagsWriteParams): Promise<number> =>
+    invoke<number>("tags_write", { params }),
   /** Переносит готовый файл из временного каталога в выбранное место. */
   saveDownload: (path: string, destination: string): Promise<string> =>
     invoke<string>("save_download", { path, destination }),

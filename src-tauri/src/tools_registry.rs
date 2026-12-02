@@ -23,6 +23,8 @@ pub enum ToolKind {
     Convert,
     /// Темп и тональность локальных файлов (Rust DSP).
     Analysis,
+    /// Чтение и запись тегов аудиофайлов (mutagen).
+    Tags,
     /// Сведения о приложении, обновление, ссылки.
     About,
 }
@@ -156,13 +158,20 @@ pub fn builtin_tools() -> Result<ToolRegistry, RegistryError> {
         "Темп и тональность локальных файлов",
     ))?;
     registry.register(ToolDescriptor::new(
+        "tags",
+        "Теги",
+        40,
+        ToolKind::Tags,
+        "Чтение и запись названия, исполнителя, альбома и номера трека",
+    ))?;
+    registry.register(ToolDescriptor::new(
         "about",
         "О программе",
         90,
         ToolKind::About,
         "Сведения о версии, журнал и ссылки",
     ))?;
-    // Фаза 3 (metadata, bpm, stems) добавляется сюда же: вкладка появится
+    // Фаза 3 (bpm, stems) добавляется сюда же: вкладка появится
     // в UI без изменений во фронтенде.
     Ok(registry)
 }
@@ -175,7 +184,7 @@ mod tests {
     fn builtins_are_ordered_and_unique() {
         let reg = builtin_tools().expect("встроенные инструменты валидны");
         let ids: Vec<&str> = reg.enabled().iter().map(|d| d.id.as_str()).collect();
-        assert_eq!(ids, ["download", "convert", "analysis", "about"]);
+        assert_eq!(ids, ["download", "convert", "analysis", "tags", "about"]);
     }
 
     #[test]

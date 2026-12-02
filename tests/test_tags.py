@@ -1,0 +1,79 @@
+"""Теги через mutagen: чтение, запись и поля, пришедшие из интерфейса."""
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from utils import tags
+
+ROOT = Path(__file__).resolve().parents[1]
+
+FIELDS = {
+    "title": "Название",
+    "artist": "Исполнитель",
+    "album": "Альбом",
+    "album_artist": "Альбом исполнитель",
+    "date": "2024",
+    "genre": "Hip-Hop",
+    "track": 7,
+}
+
+
+@pytest.fixture(scope="module")
+def samples(tmp_path_factory):
+    """Пустые файлы нужных форматов: создаёт ffmpeg, если он есть."""
+    ffmpeg = shutil.which("ffmpeg") or str(ROOT / "ffmpeg.exe")
+    directory = tmp_path_factory.mktemp("tags")
+    files = {}
+    for name in ("a.mp3", "a.flac", "a.ogg", "a.m4a"):
+        target = directory / name
+        result = subprocess.run(
+            [ffmpeg, "-nostdin", "-v", "error", "-f", "lavfi",
+             "-i", "anullsrc=r=44100:cl=mono", "-t", "0.5", "-y", str(target)],
+            capture_output=True,
+        )
+        if result.returncode == 0:
+            files[name] = target
+    if not files:
+        pytest.skip("ffmpeg не найден")
+    return files
+
+
+def test_round_trip_for_supported_formats(samples):
+    for name, path in samples.items():
+        copy = path.with_name("copy" + path.suffix)
+        shutil.copy2(path, copy)
+        tags.write_tags(str(copy), FIELDS)
+        assert tags.read_tags(str(copy)) == FIELDS, name
+
+
+def test_empty_field_removes_tag(samples):
+    name = next(iter(samples))
+    path = samples[name]
+    tags.write_tags(str(path), FIELDS)
+    tags.write_tags(str(path), dict(FIELDS, artist="", track=None))
+    result = tags.read_tags(str(path))
+    assert result["artist"] == ""
+    assert result["track"] is None
+    assert result["album"] == "Альбом"
+
+
+def test_missing_tags_read_as_empty(samples, tmp_path):
+    source = samples["a.mp3"]
+    copy = tmp_path / "empty.mp3"
+    shutil.copy2(source, copy)
+    tags.write_tags(str(copy), {field: None for field in tags.EMPTY})
+    assert tags.read_tags(str(copy)) == tags.EMPTY
+
+
+def test_normalize_validates_track():
+    fields = tags.normalize({"title": "  Песня ", "track": "12"})
+    assert fields["title"] == "Песня"
+    assert fields["track"] == 12
+    assert tags.normalize({"track": ""})["track"] is None
+    with pytest.raises(ValueError):
+        tags.normalize({"track": "0"})
+    with pytest.raises(ValueError):
+        tags.normalize({"track": "первый"})

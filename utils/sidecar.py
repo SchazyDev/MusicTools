@@ -14,8 +14,10 @@ stdin/stdout строками JSON. Вся работа (yt-dlp, ffmpeg) вып�
     {"id": 3, "op": "convert", "files": ["..."], "format": "mp3",
      "quality": "320", "destination": null}
     {"id": 4, "op": "analysis", "files": ["..."], "extractor": "..."}
-    {"id": 5, "op": "cancel"}
-    {"id": 6, "op": "ping"}
+    {"id": 5, "op": "tags-read", "files": ["..."]}
+    {"id": 6, "op": "tags-write", "files": ["..."], "fields": {"title": "..."}}
+    {"id": 7, "op": "cancel"}
+    {"id": 8, "op": "ping"}
 
 Ответы в stdout — по строке на событие::
 
@@ -862,6 +864,61 @@ def analyze(request, job_id, cancel_event):
 
 
 # ---------------------------------------------------------------------------
+# Теги
+# ---------------------------------------------------------------------------
+
+def tags_read(request, job_id):
+    """Читает теги очереди файлов и отдаёт их строкой на файл."""
+    import utils.tags as tags
+
+    files = [str(item) for item in request.get("files") or []]
+    if not files:
+        raise ValueError("Выберите файлы для чтения тегов.")
+
+    total = len(files)
+    results = []
+    for index, source in enumerate(files):
+        name = os.path.basename(source)
+        entry = {"file": source, "name": name, "error": None}
+        try:
+            entry.update(tags.read_tags(source))
+        except Exception as exc:
+            entry["error"] = str(exc)
+        results.append(entry)
+        emit({"id": job_id, "event": "progress", "percent": int((index + 1) / total * 100)})
+
+    emit({"id": job_id, "event": "data", "data": results})
+    return {"message": f"Прочитаны теги файлов: {total}"}
+
+
+def tags_write(request, job_id):
+    """Записывает теги в очередь файлов; ошибки собираются по файлам."""
+    import utils.tags as tags
+
+    files = [str(item) for item in request.get("files") or []]
+    if not files:
+        raise ValueError("Выберите файлы для записи тегов.")
+    fields = tags.normalize(request.get("fields") or {})
+
+    total = len(files)
+    failures = []
+    for index, source in enumerate(files):
+        name = os.path.basename(source)
+        emit({"id": job_id, "event": "status",
+              "message": f"Запись тегов {index + 1}/{total}: {name}"})
+        try:
+            tags.write_tags(source, fields)
+        except Exception as exc:
+            failures.append(f"{name}: {exc}")
+        emit({"id": job_id, "event": "progress",
+              "percent": int((index + 1) / total * 100)})
+
+    if failures:
+        raise RuntimeError("Теги записаны не во все файлы:\n" + "\n".join(failures))
+    return {"message": f"Теги записаны: {total}"}
+
+
+# ---------------------------------------------------------------------------
 # Главный цикл
 # ---------------------------------------------------------------------------
 
@@ -896,6 +953,12 @@ def run_request(request):
                   "message": result["message"]})
         elif op == "analysis":
             result = analyze(request, job_id, cancel_event)
+            emit({"id": job_id, "event": "ok", "message": result["message"]})
+        elif op == "tags-read":
+            result = tags_read(request, job_id)
+            emit({"id": job_id, "event": "ok", "message": result["message"]})
+        elif op == "tags-write":
+            result = tags_write(request, job_id)
             emit({"id": job_id, "event": "ok", "message": result["message"]})
         else:
             raise ValueError(f"неизвестная операция: {op}")

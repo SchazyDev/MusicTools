@@ -1,6 +1,6 @@
 [package]
 name = "music-tools"
-version = "2.3.6"
+version = "2.4.0"
 description = "Music Tools"
 authors = ["FaunaTools"]
 edition = "2021"

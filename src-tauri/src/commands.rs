@@ -179,6 +179,34 @@ pub async fn analysis_start(
     Ok(id)
 }
 
+// ---------------------------------------------------------------------------
+// Теги
+// ---------------------------------------------------------------------------
+
+/// Запускает чтение тегов, возвращает `job_id`; строки приходят событием `data`.
+#[tauri::command]
+pub async fn tags_read(
+    state: State<'_, AppState>,
+    params: crate::tools::tags::TagsReadParams,
+) -> IpcResult<u64> {
+    let id = state.jobs.spawn("tags-read", move |ctx| {
+        Box::pin(async move { crate::tools::tags::read_job(&ctx, params).await })
+    });
+    Ok(id)
+}
+
+/// Запускает запись тегов, возвращает `job_id`.
+#[tauri::command]
+pub async fn tags_write(
+    state: State<'_, AppState>,
+    params: crate::tools::tags::TagsWriteParams,
+) -> IpcResult<u64> {
+    let id = state.jobs.spawn("tags-write", move |ctx| {
+        Box::pin(async move { crate::tools::tags::write_job(&ctx, params).await })
+    });
+    Ok(id)
+}
+
 /// Переносит готовый файл задания из временного каталога в выбранное место.
 #[tauri::command]
 pub async fn save_download(path: String, destination: String) -> IpcResult<String> {
