@@ -34,7 +34,11 @@ pub const EVENT_UPDATE: &str = "update://available";
 const PLACEHOLDER_KEYS: [&str; 2] = ["", "PLACEHOLDER_REPLACE_ME"];
 const USER_AGENT: &str = "MusicTools-Updater";
 const API_TIMEOUT: Duration = Duration::from_secs(8);
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
+/// Общий предел на скачивание: даже 30 МБ на 32 КБ/с укладываются.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// Обрыв, если сервер молчит дольше минуты.
+const DOWNLOAD_READ_TIMEOUT: Duration = Duration::from_secs(60);
+const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Описание доступного обновления.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -436,7 +440,14 @@ pub async fn download_update(
     use futures_util::StreamExt as _;
     use tokio::io::AsyncWriteExt as _;
 
-    let response = client(DOWNLOAD_TIMEOUT)?
+    log::info!("обновление: скачивание {} ({} байт)", info.url, info.size);
+    let response = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .connect_timeout(DOWNLOAD_CONNECT_TIMEOUT)
+        .read_timeout(DOWNLOAD_READ_TIMEOUT)
+        .timeout(DOWNLOAD_TIMEOUT)
+        .build()
+        .map_err(|e| format!("не удалось создать HTTP-клиент: {e}"))?
         .get(&info.url)
         .send()
         .await
@@ -460,6 +471,7 @@ pub async fn download_update(
             Err(e) => {
                 drop(file);
                 let _ = tokio::fs::remove_file(destination).await;
+                log::warn!("обновление: загрузка прервана: {e}");
                 return Err(format!("ошибка загрузки: {e}"));
             }
         };

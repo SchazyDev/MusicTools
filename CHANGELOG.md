@@ -5,6 +5,18 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии следуют [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [2.3.2] - 2026-12-02
+
+### Исправлено
+
+- Загрузка обновления больше не обрывается на середине: у скачивания был общий
+  таймаут 30 секунд, которого не хватало для файла на медленном канале.
+  Теперь ограничен только простой соединения (60 секунд), а общий запас —
+  15 минут.
+- Встроенная Essentia сжата в xz: обновление весит около 14 МБ вместо 29 МБ.
+  Так его успевают скачать и те, у кого ещё стоит 2.3.0/2.3.1 со старым
+  таймаутом. Анализ по-прежнему работает офлайн.
+
 ## [2.3.1] - 2026-12-02
 
 ### Исправлено
@@ -228,7 +240,8 @@
 - Автозапуск вместе с Windows.
 - Автообновление через GitHub Releases.
 
-[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.3.1...HEAD
+[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.3.2...HEAD
+[2.3.2]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.3.2
 [2.3.1]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.3.1
 [2.3.0]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.3.0
 [2.2.0]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.2.0

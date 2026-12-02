@@ -9,6 +9,11 @@ AcousticBrainz. Через неё Python-движок считает BPM и то
 - SHA-256 exe: `1d8e52b9730ca744a288552919be75637a01b154fc3b591fd4259a15779de680`
 - Лицензия: AGPL-3.0, <https://github.com/MTG/essentia>
 
+В репозитории лежит только сжатый `streaming_extractor_music.exe.xz`
+(~3,6 МБ из ~20 МБ): так обновление приложения скачивает заметно меньше.
+`scripts/fetch_essentia.py` заново скачивает и проверяет официальный архив,
+затем пересобирает `.xz`.
+
 Exe встроен в `music-tools.exe` (`include_bytes!`) и распаковывается в
 `%LOCALAPPDATA%\MusicTools\bin` при первом анализе. Так автообновление одного
 exe продолжает работать: отдельный файл в `resources` не нужен.
