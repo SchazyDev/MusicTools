@@ -143,7 +143,12 @@ def prepare_engine() -> bool:
     for source in sources:
         target = RESOURCES_DIR / source.name
         target.mkdir(parents=True, exist_ok=True)
-        for path in source.rglob("*.py"):
+        for path in source.rglob("*"):
+            if not path.is_file() or "__pycache__" in path.parts:
+                continue
+            # Профиль Essentia — не Python, но движок передаёт его экстрактору.
+            if path.suffix not in (".py", ".yaml"):
+                continue
             relative = path.relative_to(source)
             destination = target / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -153,6 +158,7 @@ def prepare_engine() -> bool:
     required = [
         RESOURCES_DIR / "utils" / "sidecar.py",
         RESOURCES_DIR / "utils" / "engine_bootstrap.py",
+        RESOURCES_DIR / "utils" / "essentia_profile.yaml",
         RESOURCES_DIR / "core" / "ffmpeg_utils.py",
         RESOURCES_DIR / "utils" / "constants.py",
     ]

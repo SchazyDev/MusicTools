@@ -87,8 +87,8 @@ MP3_BITRATES = [320, 256, 224, 192, 160, 128, 112, 96, 80, 64, 56, 48, 40, 32]
 WAV_DEPTHS = [16, 24, 32]
 MIN_HEIGHT = 144
 
-#: Дольше десяти минут не анализируем: темп и тональность дальше не меняются.
-MAX_ANALYSIS_SECONDS = 600
+#: Дольше двадцати минут не анализируем: этого хватает для устойчивого темпа.
+MAX_ANALYSIS_SECONDS = 1200
 
 #: Класс высоты -> Camelot. Порядок: C, C#, D, … B.
 CAMELOT_MAJOR = ["8B", "3B", "10B", "5B", "12B", "7B", "2B", "9B", "4B", "11B", "6B", "1B"]
@@ -104,14 +104,20 @@ _out_lock = threading.Lock()
 #: Настоящий stdout процесса: `sys.stdout` подменяется на stderr, чтобы
 #: случайная печать библиотек не ломала построчный протокол.
 _protocol_out = sys.stdout
+_PROTOCOL_FD = _protocol_out.fileno()
 
 
 def emit(payload):
-    """Отправляет одно событие в stdout (построчно, без переразметки)."""
-    line = json.dumps(payload, ensure_ascii=False)
+    """Отправляет одно событие в stdout (построчно, без переразметки).
+
+    Событие — ровно одна строка через `os.write`: буферизованная запись может
+    задвоить перевод строки на Windows, и Rust получит пустую строку посреди
+    протокола.
+    """
+    line = json.dumps(payload, ensure_ascii=False) + "\n"
+    data = line.encode("utf-8")
     with _out_lock:
-        _protocol_out.write(line + "\n")
-        _protocol_out.flush()
+        os.write(_PROTOCOL_FD, data)
 
 
 def log(message):
@@ -621,6 +627,15 @@ def analyze(request, job_id, cancel_event):
         raise ValueError("Выберите файлы для анализа.")
     if not extractor or not os.path.isfile(extractor):
         raise RuntimeError("Essentia не найдена. Переустановите Music Tools.")
+    for path in files:
+        if not os.path.isfile(path):
+            raise RuntimeError(f"Файл не найден: {path}")
+
+    # Профиль сужает анализ до темпа и тональности: полный профиль считает
+    # ещё сотни признаков и на длинном треке идёт в разы дольше.
+    profile = os.path.join(os.path.dirname(os.path.abspath(__file__)), "essentia_profile.yaml")
+    if not os.path.isfile(profile):
+        raise RuntimeError("Профиль Essentia не найден. Переустановите Music Tools.")
 
     total = len(files)
     analyzed = 0
@@ -652,7 +667,7 @@ def analyze(request, job_id, cancel_event):
                 emit({"id": job_id, "event": "progress",
                       "percent": int((index + 0.4) / total * 100)})
 
-                code, (_out, err) = _run_tool([extractor, wav, report], cancel_event)
+                code, (_out, err) = _run_tool([extractor, wav, report, profile], cancel_event)
                 if code != 0:
                     lines = err.decode("utf-8", "replace").strip().splitlines()
                     detail = lines[-1] if lines else "Essentia завершилась с ошибкой"
@@ -669,6 +684,8 @@ def analyze(request, job_id, cancel_event):
             emit({"id": job_id, "event": "data", "data": result})
             emit({"id": job_id, "event": "progress",
                   "percent": int((index + 1) / total * 100)})
+            log(f"анализ {index + 1}/{total}: {source} "
+                f"bpm={result['bpm']} key={result['key']} error={result['error']}")
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
 

@@ -5,6 +5,23 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии следуют [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [2.3.3] - 2026-12-02
+
+### Исправлено
+
+- Анализ BPM и тональности больше не завершается ошибкой «Essentia не найдена»
+  и не стоит на середине прогресса: движок ищет экстрактор и профиль анализа
+  по своим путям, а не по рабочему каталогу.
+- В журнал пишется итог по каждому файлу (`анализ 1/2: … bpm=… key=…`), а
+  ошибки записи в канал сообщаются текстом, а не теряются молча.
+
+### Изменено
+
+- Экстрактору передаётся профиль `utils/essentia_profile.yaml`: считаются
+  только темп и тональность, без сотен других признаков. Дольше 20 минут
+  трек не анализируется.
+- Каждое событие пишется в stdout одним `os.write` без буферизации.
+
 ## [2.3.2] - 2026-12-02
 
 ### Исправлено
@@ -240,7 +257,8 @@
 - Автозапуск вместе с Windows.
 - Автообновление через GitHub Releases.
 
-[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.3.2...HEAD
+[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.3.3...HEAD
+[2.3.3]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.3.3
 [2.3.2]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.3.2
 [2.3.1]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.3.1
 [2.3.0]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.3.0

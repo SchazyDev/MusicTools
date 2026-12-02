@@ -1,0 +1,34 @@
+# Профиль streaming_extractor_music для Music Tools.
+#
+# Считаются только темп и тональность: полный профиль по умолчанию вычисляет
+# ещё сотни признаков и на длинном треке идёт в разы дольше.
+
+analysisSampleRate: 44100
+startTime: 0.0
+endTime: 1200.0
+equalLoudness: true
+shortSound: false
+
+lowlevel:
+    compute: false
+average_loudness:
+    compute: false
+sfx:
+    compute: false
+panning:
+    compute: false
+
+rhythm:
+    compute: true
+    useOnset: true
+    useBands: true
+    numberFrames: 1024
+    hopSize: 256
+    frameSize: 1024
+    frameHop: 1024
+
+tonal:
+    compute: true
+    frameSize: 4096
+    hopSize: 2048
+    windowType: 'blackmanharris62'
