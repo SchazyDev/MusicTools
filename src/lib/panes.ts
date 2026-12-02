@@ -8,6 +8,7 @@ import type { Component } from "svelte";
 import type { AppInfo, ToolKind, ToolDescriptor } from "../lib/ipc";
 import DownloadPane from "../tools/DownloadPane.svelte";
 import ConvertPane from "../tools/ConvertPane.svelte";
+import AnalysisPane from "../tools/AnalysisPane.svelte";
 import AboutPane from "../tools/AboutPane.svelte";
 
 /** Пропсы, которые App передаёт любой панели инструмента. */
@@ -19,5 +20,6 @@ export interface ToolPaneProps {
 export const panes: Record<ToolKind, Component<ToolPaneProps>> = {
   download: DownloadPane,
   convert: ConvertPane,
+  analysis: AnalysisPane,
   about: AboutPane,
 };

@@ -108,6 +108,8 @@ pub enum JobEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         path: Option<String>,
     },
+    /// Промежуточный результат инструмента; поля `data` задаёт сам инструмент.
+    Data { data: serde_json::Value },
     Canceled,
     Failed {
         message: String,
@@ -170,6 +172,11 @@ impl JobContext {
 
     pub fn status(&self, message: impl Into<String>) {
         self.emit(JobEvent::Status { message: message.into() });
+    }
+
+    /// Промежуточный результат: UI получает его до конца задания.
+    pub fn data(&self, data: serde_json::Value) {
+        self.emit(JobEvent::Data { data });
     }
 
     /// Проверка отмены — вызывается между шагами длинной операции.
@@ -369,12 +376,18 @@ mod tests {
         let (ctx, mut rx) = make_context();
         ctx.progress(42);
         ctx.status("шаг");
+        ctx.data(serde_json::json!({ "bpm": 128 }));
         let first = rx.try_recv().expect("событие прогресса");
         assert_eq!(first.job_id, 7);
         let json = serde_json::to_value(&first).expect("сериализация");
         assert_eq!(json["state"], "progress");
         assert_eq!(json["percent"], 42);
         assert!(json.get("file").is_none());
+        let _ = rx.try_recv();
+        let data = rx.try_recv().expect("событие данных");
+        let json = serde_json::to_value(&data).expect("сериализация");
+        assert_eq!(json["state"], "data");
+        assert_eq!(json["data"]["bpm"], 128);
     }
 
     #[test]

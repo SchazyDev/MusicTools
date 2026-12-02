@@ -163,6 +163,22 @@ pub async fn convert_start(
     Ok(id)
 }
 
+// ---------------------------------------------------------------------------
+// Анализ
+// ---------------------------------------------------------------------------
+
+/// Запускает анализ темпа и тональности, возвращает `job_id`.
+#[tauri::command]
+pub async fn analysis_start(
+    state: State<'_, AppState>,
+    params: crate::tools::analysis::AnalysisParams,
+) -> IpcResult<u64> {
+    let id = state.jobs.spawn("analysis", move |ctx| {
+        Box::pin(async move { crate::tools::analysis::run_job(&ctx, params).await })
+    });
+    Ok(id)
+}
+
 /// Переносит готовый файл задания из временного каталога в выбранное место.
 #[tauri::command]
 pub async fn save_download(path: String, destination: String) -> IpcResult<String> {

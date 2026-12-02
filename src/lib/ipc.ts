@@ -11,7 +11,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 // Типы, зеркалящие Rust-структуры
 // ---------------------------------------------------------------------------
 
-export type ToolKind = "download" | "convert" | "about";
+export type ToolKind = "download" | "convert" | "analysis" | "about";
 
 /** `ToolDescriptor` из `src-tauri/src/tools_registry.rs` (snake_case). */
 export interface ToolDescriptor {
@@ -58,6 +58,7 @@ export type JobEvent =
   | { job_id: number; kind: string; state: "progress"; percent: number; file?: string }
   | { job_id: number; kind: string; state: "status"; message: string }
   | { job_id: number; kind: string; state: "ok"; message: string; path?: string }
+  | { job_id: number; kind: string; state: "data"; data: unknown }
   | { job_id: number; kind: string; state: "canceled" }
   | { job_id: number; kind: string; state: "failed"; message: string };
 
@@ -100,6 +101,25 @@ export interface ConvertParams {
   files: string[];
   format: ConvertFormat;
   quality: string;
+}
+
+// ---------------------------------------------------------------------------
+// Анализ (`src-tauri/src/tools/analysis/mod.rs`)
+// ---------------------------------------------------------------------------
+
+/** `AnalysisParams`: очередь локальных файлов. */
+export interface AnalysisParams {
+  files: string[];
+}
+
+/** `AnalysisResult`: одна строка таблицы; приходит в событии `data`. */
+export interface AnalysisResult {
+  file: string;
+  name: string;
+  bpm: number | null;
+  key: string | null;
+  camelot: string | null;
+  error: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -161,6 +181,9 @@ export const commands = {
   /** Запускает конвертацию очереди файлов, возвращает job_id. */
   convertStart: (params: ConvertParams): Promise<number> =>
     invoke<number>("convert_start", { params }),
+  /** Запускает анализ темпа и тональности, возвращает job_id. */
+  analysisStart: (params: AnalysisParams): Promise<number> =>
+    invoke<number>("analysis_start", { params }),
   /** Переносит готовый файл из временного каталога в выбранное место. */
   saveDownload: (path: string, destination: string): Promise<string> =>
     invoke<string>("save_download", { path, destination }),

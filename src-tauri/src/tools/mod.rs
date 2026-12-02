@@ -4,6 +4,7 @@
 //! расширения: новый инструмент добавляет сюда свои команды `start_*` и
 //! `preview_*`, а вкладку — одной записью в `tools_registry::builtin_tools`.
 
+pub mod analysis;
 pub mod convert;
 pub mod download;
 pub mod engine;

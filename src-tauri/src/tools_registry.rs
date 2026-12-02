@@ -21,6 +21,8 @@ pub enum ToolKind {
     Download,
     /// Конвертация локальных файлов (ffmpeg).
     Convert,
+    /// Темп и тональность локальных файлов (Rust DSP).
+    Analysis,
     /// Сведения о приложении, обновление, ссылки.
     About,
 }
@@ -147,6 +149,13 @@ pub fn builtin_tools() -> Result<ToolRegistry, RegistryError> {
         "Перекодирование локальных файлов и папок",
     ))?;
     registry.register(ToolDescriptor::new(
+        "analysis",
+        "Анализ",
+        30,
+        ToolKind::Analysis,
+        "Темп и тональность локальных файлов",
+    ))?;
+    registry.register(ToolDescriptor::new(
         "about",
         "О программе",
         90,
@@ -166,7 +175,7 @@ mod tests {
     fn builtins_are_ordered_and_unique() {
         let reg = builtin_tools().expect("встроенные инструменты валидны");
         let ids: Vec<&str> = reg.enabled().iter().map(|d| d.id.as_str()).collect();
-        assert_eq!(ids, ["download", "convert", "about"]);
+        assert_eq!(ids, ["download", "convert", "analysis", "about"]);
     }
 
     #[test]

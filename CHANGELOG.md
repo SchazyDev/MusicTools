@@ -5,6 +5,18 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии следуют [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [2.3.0] - 2026-12-02
+
+### Добавлено
+
+- Вкладка «Анализ»: BPM и тональность локальных файлов с кодом Camelot.
+  Анализ выполняется в самом приложении (Rust, FFT и автокорреляция), без
+  Python-моделей, интернета и новых файлов в установке. У длинного файла
+  анализируются первые 10 минут.
+- Результаты приходят по одному файлу и сразу попадают в таблицу; ошибка
+  одного файла не останавливает очередь, отмена работает как в остальных
+  инструментах.
+
 ## [2.2.0] - 2026-12-01
 
 ### Изменено
@@ -204,7 +216,8 @@
 - Автозапуск вместе с Windows.
 - Автообновление через GitHub Releases.
 
-[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.2.0...HEAD
+[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.3.0...HEAD
+[2.3.0]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.3.0
 [2.2.0]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.2.0
 [2.1.1]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.1.1
 [2.1.0]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.1.0
