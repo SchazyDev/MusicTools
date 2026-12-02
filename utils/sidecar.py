@@ -16,6 +16,7 @@ stdin/stdout строками JSON. Вся работа (yt-dlp, ffmpeg) вып�
     {"id": 4, "op": "analysis", "files": ["..."], "extractor": "..."}
     {"id": 5, "op": "tags-read", "files": ["..."]}
     {"id": 6, "op": "tags-write", "files": ["..."], "fields": {"title": "..."}}
+    {"id": 7, "op": "tags-shared", "files": ["..."], "fields": {"title": "..."}}
     {"id": 7, "op": "cancel"}
     {"id": 8, "op": "ping"}
 
@@ -31,6 +32,7 @@ stdin/stdout строками JSON. Вся работа (yt-dlp, ffmpeg) вып�
 """
 
 import array
+import importlib.util
 import json
 import os
 import shutil
@@ -867,9 +869,50 @@ def analyze(request, job_id, cancel_event):
 # Теги
 # ---------------------------------------------------------------------------
 
+def _require_mutagen():
+    """Теги читает mutagen из встроенного Python; без него — понятная ошибка.
+
+    Искать пакет через pip нельзя: у пользователя нет прав ставить пакеты
+    во встроенный Python установленной программы.
+    """
+    if importlib.util.find_spec("mutagen") is None:
+        raise RuntimeError(
+            "Модуль тегов (mutagen) не найден во встроенном Python. "
+            "Переустановите Music Tools."
+        )
+    import utils.tags as tags
+
+    return tags
+
+
+def _shared_tags(request):
+    """Значения, одинаковые у всех файлов очереди: их и подставляет форма."""
+    tags = _require_mutagen()
+
+    files = [str(item) for item in request.get("files") or []]
+    if not files:
+        return {}
+    shared = None
+    for source in files:
+        try:
+            current = tags.read_tags(source)
+        except Exception:
+            continue
+        # Пустое поле — тоже не общее значение: форма его и так оставит пустым.
+        current = {field: value for field, value in current.items() if value not in (None, "")}
+        if shared is None:
+            shared = current
+        else:
+            # Поле, которое уже расходится, дальше не сравниваем.
+            for field in list(shared):
+                if shared[field] != current.get(field):
+                    del shared[field]
+    return shared or {}
+
+
 def tags_read(request, job_id):
     """Читает теги очереди файлов и отдаёт их строкой на файл."""
-    import utils.tags as tags
+    tags = _require_mutagen()
 
     files = [str(item) for item in request.get("files") or []]
     if not files:
@@ -893,7 +936,7 @@ def tags_read(request, job_id):
 
 def tags_write(request, job_id):
     """Записывает теги в очередь файлов; ошибки собираются по файлам."""
-    import utils.tags as tags
+    tags = _require_mutagen()
 
     files = [str(item) for item in request.get("files") or []]
     if not files:
@@ -960,6 +1003,10 @@ def run_request(request):
         elif op == "tags-write":
             result = tags_write(request, job_id)
             emit({"id": job_id, "event": "ok", "message": result["message"]})
+        elif op == "tags-shared":
+            payload = {"fields": _shared_tags(request), "files": request.get("files") or []}
+            emit({"id": job_id, "event": "data", "data": payload})
+            emit({"id": job_id, "event": "ok", "message": "Готово"})
         else:
             raise ValueError(f"неизвестная операция: {op}")
 
@@ -975,18 +1022,23 @@ def run_request(request):
 _CANCEL_EVENTS = {}
 
 
-def _load_numpy():
-    """Загружает numpy до старта рабочих потоков.
+def _preload_modules():
+    """Загружает тяжёлые модули до старта рабочих потоков.
 
-    Импорт numpy, начатый в рабочем потоке, на Windows вешает процесс:
-    импорт ждёт главный поток, а тот ждёт `join` рабочего. Поэтому грузим
-    заранее в главном потоке; без numpy анализ считает темп по Essentia.
+    Импорт, начатый в рабочем потоке, на Windows может повесить процесс:
+    импорт ждёт главный поток, а тот ждёт `join` рабочего. Поэтому и numpy,
+    и mutagen грузятся здесь; без них анализ считает темп по Essentia, а
+    теги возвращают отдельную ошибку.
     """
-    try:
-        import numpy
-    except ImportError:
-        return False
-    return "numpy" in sys.modules
+    loaded = {}
+    for name in ("numpy", "mutagen"):
+        try:
+            __import__(name)
+        except ImportError:
+            loaded[name] = False
+        else:
+            loaded[name] = True
+    return loaded
 
 
 def main():
@@ -1004,9 +1056,11 @@ def main():
         # Тот же ffmpeg, что видят yt-dlp и конвертация в установленной версии.
         ffmpeg_utils.FFMPEG_PATH = BUNDLED_FFMPEG
 
+    loaded = _preload_modules()
     log(f"сайдкар готов: Python {sys.version.split()[0]}, yt-dlp "
         f"{getattr(yt_dlp, 'version', None).__version__ if yt_dlp else 'нет'}, "
-        f"ffmpeg {BUNDLED_FFMPEG}, numpy {'есть' if _load_numpy() else 'нет'}")
+        f"ffmpeg {BUNDLED_FFMPEG}, numpy {'есть' if loaded['numpy'] else 'нет'}, "
+        f"mutagen {'есть' if loaded['mutagen'] else 'нет'}")
 
     reader = threading.Thread(target=_read_requests, daemon=True)
     reader.start()

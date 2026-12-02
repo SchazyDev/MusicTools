@@ -16,7 +16,6 @@
     type JobEvent,
     type TagField,
     type TagFields,
-    type TagRow,
     type ToolDescriptor,
   } from "../lib/ipc";
 
@@ -35,7 +34,8 @@
   ];
 
   let files = $state<string[]>([]);
-  let rows = $state<TagRow[]>([]);
+  /** Файлы, по которым форма уже заполнена: не прочитанные добавляются в очередь. */
+  let readPaths = $state<string[]>([]);
   let fields = $state<Record<TagField, string>>({
     title: "",
     artist: "",
@@ -57,6 +57,9 @@
   let unlistenDrop: (() => void) | null = null;
 
   const busy = $derived(jobId !== null);
+
+  /** Ещё не все файлы очереди прочитаны: форма может быть заполнена не по всем. */
+  const needsFill = $derived(!busy && files.some((path) => !readPaths.includes(path)));
 
   function fileName(path: string): string {
     const parts = path.split(/[\\/]/);
@@ -81,15 +84,14 @@
       }
       if (!next.includes(path)) next.push(path);
     }
-    if (next.length !== files.length) {
-      // Теги прочитаны по старой очереди: строки больше не соответствуют.
-      rows = [];
-      percent = 0;
-    }
+    const added = next.length !== files.length;
     files = next;
     if (rejected.length > 0) {
       errorText = `Файлы не добавлены (неподдерживаемый формат): ${rejected.join(", ")}`;
     }
+    // Форма заполняется тегами новых файлов; пока идёт чтение, остальные
+    // кнопки заблокированы через `busy`.
+    if (added) void start("tags-read");
   }
 
   async function addFiles(): Promise<void> {
@@ -108,22 +110,42 @@
 
   function removeFile(path: string): void {
     files = files.filter((item) => item !== path);
-    rows = rows.filter((row) => row.file !== path);
+    if (readPaths.includes(path)) readPaths = readPaths.filter((item) => item !== path);
+    if (files.length > 0) void start("tags-read");
   }
 
   function clearAll(): void {
     files = [];
-    rows = [];
+    readPaths = [];
     errorText = "";
     successText = "";
     percent = 0;
     status = "";
   }
 
-  function applyRow(row: TagRow): void {
+  /** Данные операции `tags-shared` из `utils/sidecar.py`. */
+  interface SharedFields {
+    fields: Partial<Record<TagField, string | number | null>>;
+    files: string[];
+  }
+  function isSharedPayload(data: unknown): data is SharedFields {
+    return typeof data === "object" && data !== null && "fields" in data && "files" in data;
+  }
+
+  /**
+   * Заполняет форму: одно поле — значение файла, много файлов — только
+   * значение, общее для всех. Поле без значения в файлах остаётся пустым.
+   */
+  function fillFields(shared: SharedFields["fields"], paths: string[]): void {
     for (const { key } of FIELDS) {
-      const value = key === "track" ? row.track : row[key];
-      fields[key] = value === null ? "" : String(value);
+      const value = shared[key];
+      if (value === undefined || value === null || value === "") {
+        fields[key] = "";
+        continue;
+      }
+      // Номер трека у разных файлов почти всегда разный — только если он
+      // один и тот же, это осмысленное общее значение.
+      fields[key] = paths.length > 1 && key === "track" ? "" : String(value);
     }
   }
 
@@ -132,6 +154,7 @@
       errorText = "Выберите аудиофайлы.";
       return;
     }
+    if (busy) return;
     errorText = "";
     successText = "";
     percent = 0;
@@ -139,24 +162,28 @@
     jobKind = kind;
     try {
       if (kind === "tags-read") {
-        jobId = await commands.tagsRead({ files });
+        jobId = await commands.tagsRead({ files, fields: currentFields() });
       } else {
-        const payload: TagFields = {
-          title: fields.title,
-          artist: fields.artist,
-          album: fields.album,
-          album_artist: fields.album_artist,
-          date: fields.date,
-          genre: fields.genre,
-          track: fields.track.trim() ? Number(fields.track.trim()) : null,
-        };
-        jobId = await commands.tagsWrite({ files, fields: payload });
+        jobId = await commands.tagsWrite({ files, fields: currentFields() });
       }
     } catch (error) {
       status = "";
       jobKind = null;
       errorText = describeError(error);
     }
+  }
+
+  /** Текущие значения формы в виде, который принимает Rust. */
+  function currentFields(): TagFields {
+    return {
+      title: fields.title,
+      artist: fields.artist,
+      album: fields.album,
+      album_artist: fields.album_artist,
+      date: fields.date,
+      genre: fields.genre,
+      track: fields.track.trim() ? Number(fields.track.trim()) : null,
+    };
   }
 
   async function cancel(): Promise<void> {
@@ -178,11 +205,11 @@
         status = event.message;
         break;
       case "data": {
-        const data = event.data as TagRow[] | null;
-        if (Array.isArray(data)) {
-          rows = data;
-          const first = data.find((row) => row.error === null);
-          if (first) applyRow(first);
+        if (jobKind === "tags-read" && isSharedPayload(event.data)) {
+          // Один файл — все его поля, много — только совпадающие у всех:
+          // пустые поля формы при этом не затираются.
+          fillFields(event.data.fields, event.data.files);
+          readPaths = event.data.files;
         }
         break;
       }
@@ -243,18 +270,28 @@
       <button onclick={() => void addFiles()} disabled={busy}>Добавить файлы</button>
       <button onclick={clearAll} disabled={busy || files.length === 0}>Очистить</button>
       <span class="muted">Файлов: {files.length}</span>
+      {#if needsFill}
+        <button onclick={() => void start("tags-read")} disabled={busy}>Заполнить поля по файлам</button>
+      {/if}
     </div>
 
     {#if files.length === 0}
       <p class="muted">
         Перетащите файлы в окно или нажмите «Добавить файлы». Поддерживаются
         mp3, wav, flac, aac, ogg, m4a. Теги записываются в mp3, flac, ogg, m4a и wav.
+        Поля формы заполняются по добавленным файлам: один файл — все его теги,
+        несколько — только значения, одинаковые у всех.
       </p>
-    {:else if rows.length === 0}
+    {:else}
       <ul class="files">
         {#each files as path (path)}
           <li>
             <span class="name" title={path}>{fileName(path)}</span>
+            {#if readPaths.includes(path)}
+              <span class="chip">теги прочитаны</span>
+            {:else}
+              <span class="chip">ожидает чтения</span>
+            {/if}
             <button
               class="remove"
               onclick={() => removeFile(path)}
@@ -266,37 +303,6 @@
           </li>
         {/each}
       </ul>
-    {:else}
-      <table>
-        <thead>
-          <tr>
-            <th>Файл</th>
-            {#each FIELDS as field (field.key)}
-              <th>{field.label}</th>
-            {/each}
-          </tr>
-        </thead>
-        <tbody>
-          {#each rows as row (row.file)}
-            <tr class:failed={row.error !== null}>
-              <td class="name" title={row.file}>
-                <button class="link" onclick={() => applyRow(row)} title="Подставить в форму">
-                  {row.name}
-                </button>
-              </td>
-              {#if row.error}
-                <td colspan={FIELDS.length} class="error">{row.error}</td>
-              {:else}
-                {#each FIELDS as field (field.key)}
-                  <td class="name" title={field.key === "track" ? String(row.track ?? "") : row[field.key]}>
-                    {field.key === "track" ? row.track ?? "—" : row[field.key] || "—"}
-                  </td>
-                {/each}
-              {/if}
-            </tr>
-          {/each}
-        </tbody>
-      </table>
     {/if}
 
     <div class="fields">
@@ -304,8 +310,8 @@
         <label class="field">
           <span>{field.label}</span>
           <input
-            type={field.key === "track" ? "number" : "text"}
-            min={field.key === "track" ? "1" : undefined}
+            type="text"
+            inputmode={field.key === "track" ? "numeric" : undefined}
             bind:value={fields[field.key]}
             disabled={busy}
           />
@@ -409,49 +415,10 @@
     font-size: 12px;
   }
 
-  .link {
-    padding: 0;
-    border: none;
-    background: none;
-    color: var(--text);
-    text-align: left;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .link:hover {
-    text-decoration: underline;
-  }
-
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    overflow: hidden;
-  }
-
-  th,
-  td {
-    padding: 6px 8px;
-    text-align: left;
-    border-bottom: 1px solid var(--border);
-    font-size: 13px;
-  }
-
-  th {
-    font-weight: 600;
+  .chip {
+    margin-left: auto;
+    font-size: 12px;
     color: var(--muted);
-  }
-
-  tr:last-child td {
-    border-bottom: none;
-  }
-
-  tr.failed td {
-    color: #ffb3b0;
   }
 
   .fields {

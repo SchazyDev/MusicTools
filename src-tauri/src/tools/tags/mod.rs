@@ -18,10 +18,14 @@ pub const ALLOWED_EXTENSIONS: [&str; 6] = ["mp3", "wav", "flac", "aac", "ogg", "
 // Типы
 // ---------------------------------------------------------------------------
 
-/// Параметры чтения тегов.
+/// Параметры чтения тегов: очередь файлов и значения формы до чтения —
+/// движок возвращает поля, которые у всех файлов совпадают, и UI обновляет
+/// только их, не стирая то, что пользователь успел ввести.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TagsReadParams {
     pub files: Vec<String>,
+    #[serde(default)]
+    pub fields: TagFields,
 }
 
 /// Теги одного файла. Пустая строка — тега нет.
@@ -104,10 +108,13 @@ pub async fn read_job(ctx: &JobContext, params: TagsReadParams) -> JobOutcome {
         Ok(files) => files,
         Err(message) => return JobOutcome::failed(message),
     };
+    // Движок возвращает только общие поля очереди; форма достраивается из них,
+    // а остальное остаётся тем, что пользователь уже ввёл или увидел.
     let request = serde_json::json!({
         "id": ctx.job_id(),
-        "op": "tags-read",
+        "op": "tags-shared",
         "files": files,
+        "fields": params.fields,
     });
     finish(ctx, request).await
 }

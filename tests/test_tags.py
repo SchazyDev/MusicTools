@@ -19,6 +19,7 @@ if importlib.util.find_spec("mutagen") is None and BUNDLED.is_dir():
 pytest.importorskip("mutagen", reason="mutagen есть только во встроенном Python")
 
 from utils import tags  # noqa: E402
+from utils.sidecar import _shared_tags  # noqa: E402
 
 FIELDS = {
     "title": "Название",
@@ -34,7 +35,7 @@ FIELDS = {
 @pytest.fixture(scope="module")
 def samples(tmp_path_factory):
     """Пустые файлы нужных форматов: создаёт ffmpeg, если он есть."""
-    ffmpeg = shutil.which("ffmpeg") or str(ROOT / "ffmpeg.exe")
+    ffmpeg = shutil.which("ffmpeg") or str(ROOT / "src-tauri" / "resources" / "ffmpeg.exe")
     directory = tmp_path_factory.mktemp("tags")
     files = {}
     for name in ("a.mp3", "a.flac", "a.ogg", "a.m4a"):
@@ -70,10 +71,24 @@ def test_empty_field_removes_tag(samples):
     assert result["album"] == "Альбом"
 
 
+def test_shared_fields_keep_only_identical_values(samples):
+    first = samples["a.mp3"]
+    second = samples["a.flac"]
+    tags.write_tags(str(first), FIELDS)
+    tags.write_tags(str(second), dict(FIELDS, track=3, genre="Rock", album_artist=""))
+
+    assert _shared_tags({"files": [str(first)]}) == FIELDS
+    shared = _shared_tags({"files": [str(first), str(second)]})
+    # Пустое поле — не общее значение, и в один файл, и в очередь.
+    assert "album_artist" not in _shared_tags({"files": [str(second)]})
+    assert "track" not in shared and "genre" not in shared
+    assert shared["album"] == "Альбом"
+    assert shared["date"] == "2024"
+
+
 def test_missing_tags_read_as_empty(samples, tmp_path):
-    source = samples["a.mp3"]
-    copy = tmp_path / "empty.mp3"
-    shutil.copy2(source, copy)
+    copy = tmp_path / "empty.m4a"
+    shutil.copy2(samples["a.m4a"], copy)
     tags.write_tags(str(copy), {field: None for field in tags.EMPTY})
     assert tags.read_tags(str(copy)) == tags.EMPTY
 

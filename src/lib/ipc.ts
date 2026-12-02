@@ -130,6 +130,7 @@ export interface AnalysisResult {
 /** Параметры чтения тегов: очередь локальных файлов. */
 export interface TagsReadParams {
   files: string[];
+  fields: TagFields;
 }
 
 export type TagField =
@@ -150,18 +151,10 @@ export interface TagsWriteParams {
   fields: TagFields;
 }
 
-/** `TagRow`: теги одного файла; `error` — файл прочитать/записать не удалось. */
-export interface TagRow {
-  file: string;
-  name: string;
-  title: string;
-  artist: string;
-  album: string;
-  album_artist: string;
-  date: string;
-  genre: string;
-  track: number | null;
-  error: string | null;
+/** Ответ `tags_read`: поля, одинаковые у всех файлов, и сама очередь. */
+export interface TagsSharedData {
+  fields: Partial<TagFields>;
+  files: string[];
 }
 
 // ---------------------------------------------------------------------------
