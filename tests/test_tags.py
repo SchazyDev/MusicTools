@@ -1,14 +1,24 @@
 """Теги через mutagen: чтение, запись и поля, пришедшие из интерфейса."""
 
+import importlib.util
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from utils import tags
-
 ROOT = Path(__file__).resolve().parents[1]
+
+#: Теги пишутся mutagen — он лежит во встроенном Python, а не в тестовом.
+BUNDLED = ROOT / "src-tauri" / "resources" / "python" / "Lib" / "site-packages"
+if importlib.util.find_spec("mutagen") is None and BUNDLED.is_dir():
+    import sys
+
+    sys.path.append(str(BUNDLED))
+
+pytest.importorskip("mutagen", reason="mutagen есть только во встроенном Python")
+
+from utils import tags  # noqa: E402
 
 FIELDS = {
     "title": "Название",
