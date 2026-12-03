@@ -43,7 +43,10 @@ pub struct TagRow {
     pub error: Option<String>,
 }
 
-/// Значения формы: пустая строка или `null` удаляют тег.
+/// Значения формы: пустая строка — «не трогать», строка из пробелов — удалить.
+///
+/// `track` тоже строка: форму нельзя заставить прислать отдельный маркер
+/// удаления, а пробел — то, что пользователь и так вводит.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TagFields {
     #[serde(default)]
@@ -59,7 +62,7 @@ pub struct TagFields {
     #[serde(default)]
     pub genre: String,
     #[serde(default)]
-    pub track: Option<u32>,
+    pub track: String,
 }
 
 /// Параметры записи: одни поля на всю очередь.

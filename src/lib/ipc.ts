@@ -142,7 +142,7 @@ export type TagField =
   | "genre"
   | "track";
 
-/** Значения формы: пустая строка — тег удалить. */
+/** Значения формы: пустая строка — не трогать тег, пробел — удалить. */
 export type TagFields = Record<TagField, string | number | null>;
 
 /** Параметры записи: одни поля на всю очередь. */

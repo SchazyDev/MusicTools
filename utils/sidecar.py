@@ -942,6 +942,11 @@ def tags_write(request, job_id):
     if not files:
         raise ValueError("Выберите файлы для записи тегов.")
     fields = tags.normalize(request.get("fields") or {})
+    if not fields:
+        raise ValueError(
+            "Нет полей для записи: заполните хотя бы одно. "
+            "Пустое поле оставляет тег как есть, пробел удаляет его."
+        )
 
     total = len(files)
     failures = []

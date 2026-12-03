@@ -5,7 +5,8 @@ m4a (MP4). WAV получает запись тегов вместе с сохр
 (raw ADTS) теги не поддерживает — такой файл остаётся только для чтения.
 
 Поле, которого нет в файле, читается как пустая строка, номер — как `None`.
-Запись меняет только известные поля и сохраняет всё остальное в файле.
+Запись меняет только переданные поля и сохраняет всё остальное в файле:
+пустое поле означает «не трогать», строка из пробелов — «удалить тег».
 """
 
 from mutagen.id3 import ID3, TALB, TCON, TDRC, TIT2, TPE1, TPE2, TRCK
@@ -88,20 +89,22 @@ def read_tags(path):
 
 def _set_vorbis(tag, fields):
     for field, key in VORBIS.items():
-        value = fields.get(field)
+        if field not in fields:
+            continue
         if key in tag:
             del tag[key]
+        value = fields[field]
         if field == "track":
             if "track" in tag:
                 del tag["track"]
-            if value:
+            if value is not None:
                 tag["tracknumber"] = str(value)
-        elif value:
+        elif value is not None:
             tag[key] = value
 
 
 def write_tags(path, fields):
-    """Записывает непустые поля; пустое значение удаляет тег."""
+    """Меняет переданные поля; `None` в значении удаляет тег."""
     import mutagen
 
     audio = mutagen.File(path)
@@ -109,6 +112,8 @@ def write_tags(path, fields):
         raise RuntimeError("формат файла не поддерживается")
     if path.lower().endswith(".wav"):
         raise RuntimeError("wav не поддерживает теги: сохраните в mp3, flac или m4a")
+    if not fields:
+        return
 
     kind = audio.__class__.__module__.split(".")[1]
     if isinstance(audio.tags, ID3):
@@ -118,27 +123,33 @@ def write_tags(path, fields):
             tag = audio.tags
         for field, frame in (("title", TIT2), ("artist", TPE1), ("album", TALB),
                              ("album_artist", TPE2), ("date", TDRC), ("genre", TCON)):
+            if field not in fields:
+                continue
             tag.delall(frame.__name__)
-            value = fields.get(field)
-            if value:
-                tag.add(frame(encoding=3, text=value))
-        tag.delall("TRCK")
-        if fields.get("track"):
-            tag.add(TRCK(encoding=3, text=str(fields["track"])))
+            value = fields[field]
+            if value is not None:
+                tag.add(frame(encoding=3, text=str(value)))
+        if "track" in fields:
+            tag.delall("TRCK")
+            value = fields["track"]
+            if value is not None:
+                tag.add(TRCK(encoding=3, text=str(value)))
     elif kind == "mp4":
         if audio.tags is None:
             audio.add_tags()
         tag = audio.tags
         for field, key in MP4.items():
+            if field not in fields:
+                continue
             if key in tag:
                 del tag[key]
-            value = fields.get(field)
-            if not value:
+            value = fields[field]
+            if value is None:
                 continue
             if field == "track":
                 tag["trkn"] = [(value, 0)]
             else:
-                tag[key] = [value]
+                tag[key] = [str(value)]
     else:
         tag = audio.tags
         if tag is None:
@@ -149,18 +160,30 @@ def write_tags(path, fields):
 
 
 def normalize(raw):
-    """Проверяет поля, пришедшие из интерфейса."""
+    """Поля формы → изменения для записи.
+
+    Пустое или отсутствующее поле тег не трогает: так альбом можно записать
+    в очередь файлов, не стирая остальные теги. Строка из пробелов удаляет
+    тег — единственный способ стереть значение.
+    """
     fields = {}
     for field in EMPTY:
+        if field not in raw:
+            continue
         value = raw.get(field)
+        if value is None:
+            continue
+        text = str(value)
+        if text == "":
+            continue
+        if not text.strip():
+            fields[field] = None
+            continue
+        text = text.strip()
         if field == "track":
-            text = str(value).strip() if value not in (None, "") else ""
-            if not text:
-                fields[field] = None
-            elif not text.isdigit() or not 1 <= int(text) <= 9999:
+            if not text.isdigit() or not 1 <= int(text) <= 9999:
                 raise ValueError("Номер трека должен быть числом от 1 до 9999.")
-            else:
-                fields[field] = int(text)
+            fields[field] = int(text)
         else:
-            fields[field] = str(value or "").strip()
+            fields[field] = text
     return fields

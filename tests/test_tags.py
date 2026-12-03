@@ -60,15 +60,24 @@ def test_round_trip_for_supported_formats(samples):
         assert tags.read_tags(str(copy)) == FIELDS, name
 
 
-def test_empty_field_removes_tag(samples):
+def test_empty_field_keeps_tags_untouched(samples):
     name = next(iter(samples))
     path = samples[name]
     tags.write_tags(str(path), FIELDS)
-    tags.write_tags(str(path), dict(FIELDS, artist="", track=None))
+
+    # Пустое поле — «не трогать»: обновляется только альбом.
+    tags.write_tags(str(path), tags.normalize({"album": "Другой", "artist": ""}))
+    result = tags.read_tags(str(path))
+    assert result["album"] == "Другой"
+    assert result["artist"] == "Исполнитель"
+    assert result["track"] == 7
+
+    # Пробел — удаление тега.
+    tags.write_tags(str(path), tags.normalize({"artist": " ", "track": " "}))
     result = tags.read_tags(str(path))
     assert result["artist"] == ""
     assert result["track"] is None
-    assert result["album"] == "Альбом"
+    assert result["album"] == "Другой"
 
 
 def test_shared_fields_keep_only_identical_values(samples):
@@ -97,7 +106,10 @@ def test_normalize_validates_track():
     fields = tags.normalize({"title": "  Песня ", "track": "12"})
     assert fields["title"] == "Песня"
     assert fields["track"] == 12
-    assert tags.normalize({"track": ""})["track"] is None
+    # Пустое поле не попадает в изменения, пробел — удаление.
+    assert tags.normalize({"track": "", "title": ""}) == {}
+    assert tags.normalize({"track": " "}) == {"track": None}
+    assert tags.normalize({"title": " "}) == {"title": None}
     with pytest.raises(ValueError):
         tags.normalize({"track": "0"})
     with pytest.raises(ValueError):
