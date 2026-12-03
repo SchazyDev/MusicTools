@@ -12,7 +12,8 @@
     python scripts/prepare_sidecars.py --check    # только проверить наличие
     python scripts/prepare_sidecars.py --force    # перезаписать существующие
 
-Интерпретатор для движка готовит `scripts/prepare_engine_runtime.py`.
+Интерпретатор для движка готовит `scripts/prepare_engine_runtime.py`; веса
+Demucs для вкладки «Стемы» скачивает сам этот скрипт.
 
 Скрипт ничего не пишет вне `src-tauri/resources` и не требует прав
 администратора.
@@ -37,6 +38,12 @@ PYPI_VERSION_URL = "https://pypi.org/pypi/yt-dlp/json"
 
 #: Колесо для офлайн-установки в системный Python (в релизах GitHub его нет).
 WHEEL_PATTERN = "yt_dlp-*.whl"
+
+#: Веса Demucs htdemucs: тот же файл, что Demucs кладёт в кэш torch.
+STEMS_CHECKPOINT = "955717e8-8726e21a.th"
+STEMS_MODEL_URL = (
+    "https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/" + STEMS_CHECKPOINT
+)
 
 
 def download(url: str, destination: Path) -> None:
@@ -176,6 +183,27 @@ def prepare_engine() -> bool:
     return True
 
 
+def prepare_stems(force: bool) -> bool:
+    """Скачивает веса Demucs в `resources/torch`: установка работает офлайн.
+
+    Веса — тот же файл, который Demucs положил бы в `%USERPROFILE%\\.cache\\torch`
+    при первом запуске. Ссылка закреплена версией модели.
+    """
+    checkpoint = RESOURCES_DIR / "torch" / "hub" / "checkpoints" / STEMS_CHECKPOINT
+    if checkpoint.is_file() and checkpoint.stat().st_size > 0 and not force:
+        print(f"стемы: веса {STEMS_CHECKPOINT} уже есть")
+        return True
+
+    checkpoint.parent.mkdir(parents=True, exist_ok=True)
+    print(f"стемы: скачиваю веса {STEMS_CHECKPOINT}...")
+    try:
+        download(STEMS_MODEL_URL, checkpoint)
+    except Exception as exc:  # noqa: BLE001
+        print(f"стемы: не удалось скачать веса: {exc}", file=sys.stderr)
+        return False
+    return True
+
+
 def check() -> int:
     missing = []
     for name in ("yt-dlp.exe", "ffmpeg.exe"):
@@ -192,6 +220,12 @@ def check() -> int:
         else:
             print(f"{name}: отсутствует")
             missing.append(name)
+    weights = RESOURCES_DIR / "torch" / "hub" / "checkpoints" / STEMS_CHECKPOINT
+    if weights.is_file() and weights.stat().st_size > 0:
+        print(f"стемы: веса есть ({weights.stat().st_size // (1024 * 1024)} МБ)")
+    else:
+        print("стемы: веса отсутствуют (обновите: npm run sidecars)")
+        missing.append(STEMS_CHECKPOINT)
     wheels = sorted(RESOURCES_DIR.glob(WHEEL_PATTERN))
     if wheels:
         print(f"{wheels[0].name}: есть")
@@ -214,6 +248,7 @@ def main(argv=None) -> int:
     ok = prepare_ffmpeg(args.force) and ok
     ok = prepare_wheel() and ok
     ok = prepare_engine() and ok
+    ok = prepare_stems(args.force) and ok
 
     if not ok:
         print("Подготовка не завершена: сборка установщика даст нерабочее приложение.", file=sys.stderr)

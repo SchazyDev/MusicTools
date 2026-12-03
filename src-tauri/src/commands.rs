@@ -207,6 +207,22 @@ pub async fn tags_write(
     Ok(id)
 }
 
+// ---------------------------------------------------------------------------
+// Стемы
+// ---------------------------------------------------------------------------
+
+/// Запускает разделение очереди на стемы, возвращает `job_id`.
+#[tauri::command]
+pub async fn stems_start(
+    state: State<'_, AppState>,
+    params: crate::tools::stems::StemsParams,
+) -> IpcResult<u64> {
+    let id = state.jobs.spawn("stems", move |ctx| {
+        Box::pin(async move { crate::tools::stems::run_job(&ctx, params).await })
+    });
+    Ok(id)
+}
+
 /// Переносит готовый файл задания из временного каталога в выбранное место.
 #[tauri::command]
 pub async fn save_download(path: String, destination: String) -> IpcResult<String> {

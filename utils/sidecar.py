@@ -17,8 +17,9 @@ stdin/stdout строками JSON. Вся работа (yt-dlp, ffmpeg) вып�
     {"id": 5, "op": "tags-read", "files": ["..."]}
     {"id": 6, "op": "tags-write", "files": ["..."], "fields": {"title": "..."}}
     {"id": 7, "op": "tags-shared", "files": ["..."], "fields": {"title": "..."}}
+    {"id": 8, "op": "stems", "files": ["..."], "destination": "..."}
     {"id": 7, "op": "cancel"}
-    {"id": 8, "op": "ping"}
+    {"id": 9, "op": "ping"}
 
 Ответы в stdout — по строке на событие::
 
@@ -970,6 +971,50 @@ def tags_write(request, job_id):
 # Главный цикл
 # ---------------------------------------------------------------------------
 
+def stems(request, job_id, cancel_event):
+    """Разделяет очередь на стемы; ошибки собираются по файлам."""
+    import utils.stems as stems_module
+
+    files = [str(item) for item in request.get("files") or []]
+    if not files:
+        raise ValueError("Выберите файлы для разделения.")
+    destination = str(request.get("destination") or "").strip()
+    if not destination or not os.path.isdir(destination):
+        raise ValueError("Выберите существующую папку для стемов.")
+    if not stems_module.has_model():
+        raise RuntimeError(
+            "Модель Demucs не найдена в установке. Переустановите Music Tools."
+        )
+
+    total = len(files)
+    errors = []
+    for index, source in enumerate(files):
+        if cancel_event.is_set():
+            raise CancelException("Отменено пользователем")
+        name = os.path.basename(source)
+        emit({"id": job_id, "event": "status",
+              "message": f"Разделение {index + 1}/{total}: {name}"})
+
+        def on_progress(value, index=index):
+            overall = int((index + value / 100) / total * 100)
+            emit({"id": job_id, "event": "progress", "percent": min(overall, 99)})
+
+        try:
+            stems_module.separate_file(
+                sys.executable, BUNDLED_FFMPEG, source, destination, cancel_event, on_progress
+            )
+        except CancelException:
+            raise
+        except Exception as exc:
+            errors.append(f"Не удалось разделить {name}: {exc}")
+
+    if errors:
+        raise RuntimeError("Некоторые файлы не были разделены:\n" + "\n".join(errors))
+
+    emit({"id": job_id, "event": "progress", "percent": 100})
+    return {"path": destination, "message": f"Стемы сохранены: {destination}"}
+
+
 def run_request(request):
     op = request.get("op")
     job_id = request.get("id", 0)
@@ -1012,6 +1057,10 @@ def run_request(request):
             payload = {"fields": _shared_tags(request), "files": request.get("files") or []}
             emit({"id": job_id, "event": "data", "data": payload})
             emit({"id": job_id, "event": "ok", "message": "Готово"})
+        elif op == "stems":
+            result = stems(request, job_id, cancel_event)
+            emit({"id": job_id, "event": "ok", "path": result["path"],
+                  "message": result["message"]})
         else:
             raise ValueError(f"неизвестная операция: {op}")
 

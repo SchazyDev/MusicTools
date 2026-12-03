@@ -36,7 +36,10 @@ RELEASES_API = "https://api.github.com/repos/astral-sh/python-build-standalone/r
 RUNTIME_DIR = Path(__file__).resolve().parent.parent / "src-tauri" / "resources" / "python"
 RUNTIME_MARKER = RUNTIME_DIR / "runtime.txt"
 
-#: Зависимости yt-dlp и анализа, которые нужны для обычной работы (TLS, сети).
+#: Зависимости yt-dlp и анализа, которые нужны для обычной работы (TLS, сети),
+#: и разделение на стемы (torch CPU, torchaudio, demucs). Версии torch и
+#: torchaudio закреплены парами: demucs 4.0.1 на torchaudio 2.11 требует
+#: torchcodec, поэтому берутся совместимые 2.5.1.
 REQUIREMENTS = [
     "numpy",
     "yt-dlp",
@@ -46,6 +49,10 @@ REQUIREMENTS = [
     "requests",
     "urllib3",
     "websockets",
+    "soundfile",
+    "torch==2.5.1",
+    "torchaudio==2.5.1",
+    "demucs==4.0.1",
 ]
 USER_AGENT = "MusicTools-Engine-Runtime"
 
@@ -160,6 +167,13 @@ def build() -> int:
     log("ставлю yt-dlp и зависимости")
     install_packages()
     RUNTIME_MARKER.write_text(url + "\n", encoding="utf-8")
+
+    # Веса Demucs нужны установщику: скачивать модель при первом запуске нельзя.
+    import prepare_sidecars
+
+    if not prepare_sidecars.prepare_stems(force=False):
+        print("сборка не завершена: веса Demucs не скачались", file=sys.stderr)
+        return 1
 
     if not (RUNTIME_DIR / "Lib" / "site-packages" / "yt_dlp").is_dir():
         print("сборка не завершена: yt_dlp не установился", file=sys.stderr)

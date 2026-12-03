@@ -193,6 +193,9 @@ src-tauri/gen/schemas/
 # (scripts/prepare_engine_runtime.py), десятки тысяч файлов.
 src-tauri/resources/python/
 
+# Веса Demucs: 80 МБ, скачиваются при подготовке сборки.
+src-tauri/resources/torch/
+
 # PyCharm
 #  JetBrains specific template is maintained in a separate JetBrains.gitignore that can
 #  be found at https://github.com/github/gitignore/blob/main/Global/JetBrains.gitignore

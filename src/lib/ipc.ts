@@ -11,7 +11,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 // Типы, зеркалящие Rust-структуры
 // ---------------------------------------------------------------------------
 
-export type ToolKind = "download" | "convert" | "analysis" | "tags" | "about";
+export type ToolKind = "download" | "convert" | "analysis" | "tags" | "stems" | "about";
 
 /** `ToolDescriptor` из `src-tauri/src/tools_registry.rs` (snake_case). */
 export interface ToolDescriptor {
@@ -158,6 +158,16 @@ export interface TagsSharedData {
 }
 
 // ---------------------------------------------------------------------------
+// Стемы (`src-tauri/src/tools/stems/mod.rs`)
+// ---------------------------------------------------------------------------
+
+/** `StemsParams`: очередь файлов и существующая папка результата. */
+export interface StemsParams {
+  files: string[];
+  destination: string;
+}
+
+// ---------------------------------------------------------------------------
 // Обновления (`src-tauri/src/update/mod.rs`)
 // ---------------------------------------------------------------------------
 
@@ -225,6 +235,9 @@ export const commands = {
   /** Запускает запись тегов, возвращает job_id. */
   tagsWrite: (params: TagsWriteParams): Promise<number> =>
     invoke<number>("tags_write", { params }),
+  /** Запускает разделение на стемы, возвращает job_id. */
+  stemsStart: (params: StemsParams): Promise<number> =>
+    invoke<number>("stems_start", { params }),
   /** Переносит готовый файл из временного каталога в выбранное место. */
   saveDownload: (path: string, destination: string): Promise<string> =>
     invoke<string>("save_download", { path, destination }),

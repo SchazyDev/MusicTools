@@ -25,6 +25,8 @@ pub enum ToolKind {
     Analysis,
     /// Чтение и запись тегов аудиофайлов (mutagen).
     Tags,
+    /// Разделение трека на стемы (Demucs).
+    Stems,
     /// Сведения о приложении, обновление, ссылки.
     About,
 }
@@ -165,14 +167,19 @@ pub fn builtin_tools() -> Result<ToolRegistry, RegistryError> {
         "Чтение и запись названия, исполнителя, альбома и номера трека",
     ))?;
     registry.register(ToolDescriptor::new(
+        "stems",
+        "Стемы",
+        50,
+        ToolKind::Stems,
+        "Разделение трека на вокал, ударные, бас и остальное",
+    ))?;
+    registry.register(ToolDescriptor::new(
         "about",
         "О программе",
         90,
         ToolKind::About,
         "Сведения о версии, журнал и ссылки",
     ))?;
-    // Фаза 3 (bpm, stems) добавляется сюда же: вкладка появится
-    // в UI без изменений во фронтенде.
     Ok(registry)
 }
 
@@ -184,7 +191,7 @@ mod tests {
     fn builtins_are_ordered_and_unique() {
         let reg = builtin_tools().expect("встроенные инструменты валидны");
         let ids: Vec<&str> = reg.enabled().iter().map(|d| d.id.as_str()).collect();
-        assert_eq!(ids, ["download", "convert", "analysis", "tags", "about"]);
+        assert_eq!(ids, ["download", "convert", "analysis", "tags", "stems", "about"]);
     }
 
     #[test]
