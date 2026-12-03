@@ -28,6 +28,8 @@
   let results = $state<AnalysisResult[]>([]);
 
   let jobId = $state<number | null>(null);
+  /** События, пришедшие до возврата `job_id` из IPC. */
+  let pending: JobEvent[] = [];
   let percent = $state(0);
   let status = $state("");
   let errorText = $state("");
@@ -110,10 +112,17 @@
     results = [];
     percent = 0;
     status = "Подготовка...";
+    pending = [];
     try {
-      jobId = await commands.analysisStart({ files });
+      const id = await commands.analysisStart({ files });
+      jobId = id;
+      // Задание могло завершиться раньше, чем пришёл job_id: догоняем.
+      const early = pending.filter((event) => event.job_id === id);
+      pending = [];
+      for (const event of early) applyEvent(event);
     } catch (error) {
       status = "";
+      pending = [];
       errorText = describeError(error);
     }
   }
@@ -127,8 +136,22 @@
     }
   }
 
+  /**
+   * Событие задания может прийти раньше, чем IPC вернёт `job_id`: мгновенный
+   * сбой движка завершает задание до ответа. Такие события копятся.
+   */
   function handleEvent(event: JobEvent): void {
-    if (jobId === null || event.job_id !== jobId || event.kind !== "analysis") return;
+    if (event.kind !== "analysis") return;
+    if (jobId === null) {
+      pending.push(event);
+      return;
+    }
+    if (event.job_id !== jobId) return;
+    applyEvent(event);
+  }
+
+  function applyEvent(event: JobEvent): void {
+    if (event.job_id !== jobId) return;
     switch (event.state) {
       case "progress":
         percent = event.percent;

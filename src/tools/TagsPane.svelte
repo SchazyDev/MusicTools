@@ -48,6 +48,8 @@
 
   let jobId = $state<number | null>(null);
   let jobKind = $state<"tags-read" | "tags-write" | null>(null);
+  /** События, пришедшие до возврата `job_id` из IPC. */
+  let pending: JobEvent[] = [];
   let percent = $state(0);
   let status = $state("");
   let errorText = $state("");
@@ -159,15 +161,21 @@
     percent = 0;
     status = kind === "tags-read" ? "Чтение тегов..." : "Запись тегов...";
     jobKind = kind;
+    pending = [];
     try {
-      if (kind === "tags-read") {
-        jobId = await commands.tagsRead({ files, fields: currentFields() });
-      } else {
-        jobId = await commands.tagsWrite({ files, fields: currentFields() });
-      }
+      const id =
+        kind === "tags-read"
+          ? await commands.tagsRead({ files, fields: currentFields() })
+          : await commands.tagsWrite({ files, fields: currentFields() });
+      jobId = id;
+      // Задание могло завершиться раньше, чем пришёл job_id: догоняем.
+      const early = pending.filter((event) => event.job_id === id);
+      pending = [];
+      for (const event of early) applyEvent(event);
     } catch (error) {
       status = "";
       jobKind = null;
+      pending = [];
       errorText = describeError(error);
     }
   }
@@ -194,8 +202,23 @@
     }
   }
 
+  /**
+   * Событие задания может прийти раньше, чем IPC вернёт `job_id`: задание
+   * тегов завершается за миллисекунды. Такие события копятся и применяются,
+   * когда id уже известен, иначе панель навсегда остаётся на 0%.
+   */
   function handleEvent(event: JobEvent): void {
-    if (jobId === null || event.job_id !== jobId || event.kind !== jobKind) return;
+    if (jobKind === null || event.kind !== jobKind) return;
+    if (jobId === null) {
+      pending.push(event);
+      return;
+    }
+    if (event.job_id !== jobId) return;
+    applyEvent(event);
+  }
+
+  function applyEvent(event: JobEvent): void {
+    if (event.job_id !== jobId) return;
     switch (event.state) {
       case "progress":
         percent = event.percent;

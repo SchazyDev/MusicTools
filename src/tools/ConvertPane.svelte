@@ -41,6 +41,8 @@
   let quality = $state("320");
 
   let jobId = $state<number | null>(null);
+  /** События, пришедшие до возврата `job_id` из IPC. */
+  let pending: JobEvent[] = [];
   let percent = $state(0);
   let status = $state("");
   let errorText = $state("");
@@ -155,10 +157,17 @@
     percent = 0;
 
     status = "Подготовка...";
+    pending = [];
     try {
-      jobId = await commands.convertStart({ files, format, quality });
+      const id = await commands.convertStart({ files, format, quality });
+      jobId = id;
+      // Задание могло завершиться раньше, чем пришёл job_id: догоняем.
+      const early = pending.filter((event) => event.job_id === id);
+      pending = [];
+      for (const event of early) applyEvent(event);
     } catch (error) {
       status = "";
+      pending = [];
       errorText = describeError(error);
     }
   }
@@ -194,35 +203,47 @@
     }
   }
 
+  /**
+   * Событие задания может прийти раньше, чем IPC вернёт `job_id`: мгновенный
+   * сбой движка завершает задание до ответа. Такие события копятся.
+   */
   function handleEvent(event: JobEvent): void {
-    if (jobId !== null && event.job_id === jobId && event.kind === "convert") {
-      switch (event.state) {
-        case "progress":
-          percent = event.percent;
-          break;
-        case "status":
-          status = event.message;
-          break;
-        case "ok":
-          jobId = null;
-          percent = 100;
-          status = "Конвертация завершена.";
-          if (event.path) void offerSave(event.path);
-          else successText = event.message;
-          break;
-        case "canceled":
-          jobId = null;
-          percent = 0;
-          status = "Конвертация отменена.";
-          break;
-        case "failed":
-          jobId = null;
-          percent = 0;
-          status = "";
-          errorText = event.message;
-          break;
-      }
+    if (event.kind !== "convert") return;
+    if (jobId === null) {
+      pending.push(event);
       return;
+    }
+    if (event.job_id !== jobId) return;
+    applyEvent(event);
+  }
+
+  function applyEvent(event: JobEvent): void {
+    if (event.job_id !== jobId) return;
+    switch (event.state) {
+      case "progress":
+        percent = event.percent;
+        break;
+      case "status":
+        status = event.message;
+        break;
+      case "ok":
+        jobId = null;
+        percent = 100;
+        status = "Конвертация завершена.";
+        if (event.path) void offerSave(event.path);
+        else successText = event.message;
+        break;
+      case "canceled":
+        jobId = null;
+        percent = 0;
+        status = "Конвертация отменена.";
+        break;
+      case "failed":
+        jobId = null;
+        percent = 0;
+        status = "";
+        errorText = event.message;
+        break;
     }
   }
 
