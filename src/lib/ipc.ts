@@ -161,10 +161,10 @@ export interface TagsSharedData {
 // Стемы (`src-tauri/src/tools/stems/mod.rs`)
 // ---------------------------------------------------------------------------
 
-/** `StemsParams`: очередь файлов и существующая папка результата. */
+/** `StemsParams`: очередь файлов и выбранные стемы (`vocals`, `drums`, `bass`, `other`). */
 export interface StemsParams {
   files: string[];
-  destination: string;
+  stems: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -238,6 +238,9 @@ export const commands = {
   /** Запускает разделение на стемы, возвращает job_id. */
   stemsStart: (params: StemsParams): Promise<number> =>
     invoke<number>("stems_start", { params }),
+  /** Переносит папки стемов из временного каталога в выбранную папку. */
+  saveStems: (dir: string, destination: string): Promise<string> =>
+    invoke<string>("save_stems", { dir, destination }),
   /** Переносит готовый файл из временного каталога в выбранное место. */
   saveDownload: (path: string, destination: string): Promise<string> =>
     invoke<string>("save_download", { path, destination }),

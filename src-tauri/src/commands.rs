@@ -235,6 +235,12 @@ pub async fn save_convert(dir: String, destination: String) -> IpcResult<String>
     crate::tools::save::save_dir(&dir, &destination).map_err(|e| e.to_string())
 }
 
+/// Переносит папки стемов из временного каталога задания в выбранную папку.
+#[tauri::command]
+pub async fn save_stems(dir: String, destination: String) -> IpcResult<String> {
+    crate::tools::save::save_dir(&dir, &destination).map_err(|e| e.to_string())
+}
+
 // ---------------------------------------------------------------------------
 // Обновления
 // ---------------------------------------------------------------------------

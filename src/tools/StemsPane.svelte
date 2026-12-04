@@ -2,9 +2,10 @@
   /**
    * Вкладка «Стемы»: разделение треков на вокал, ударные, бас и остальное.
    *
-   * Модель Demucs работает в Python-движке; здесь очередь файлов, выбор папки
-   * результата, общий прогресс по очереди и отмена. Стемы пишутся прямо в
-   * выбранную папку: у каждого файла создаётся своя подпапка.
+   * Модель Demucs работает в Python-движке; здесь очередь файлов, выбор
+   * нужных стемов, общий прогресс по очереди и отмена. Результат сначала
+   * пишется во временную папку, а место сохранения выбирается после
+   * разделения — как в «Конвертации».
    */
   import { onMount } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
@@ -21,10 +22,20 @@
 
   const ALLOWED = ["mp3", "wav", "flac", "aac", "ogg", "m4a"];
 
+  /** Все стемы в порядке вывода; подписи для интерфейса. */
+  const STEMS: { id: string; label: string }[] = [
+    { id: "vocals", label: "Вокал" },
+    { id: "drums", label: "Ударные" },
+    { id: "bass", label: "Бас" },
+    { id: "other", label: "Остальное" },
+  ];
+
   let files = $state<string[]>([]);
-  let destination = $state("");
+  let selected = $state<string[]>(STEMS.map((stem) => stem.id));
 
   let jobId = $state<number | null>(null);
+  /** Временная папка готового задания: ждёт выбора места сохранения. */
+  let pendingDir = $state<string | null>(null);
   /** События, пришедшие до возврата `job_id` из IPC. */
   let pending: JobEvent[] = [];
   let percent = $state(0);
@@ -36,7 +47,7 @@
   let unlistenDrop: (() => void) | null = null;
 
   const busy = $derived(jobId !== null);
-  const canStart = $derived(files.length > 0 && destination !== "" && !busy);
+  const canStart = $derived(files.length > 0 && selected.length > 0 && !busy);
 
   function fileName(path: string): string {
     const parts = path.split(/[\\/]/);
@@ -47,6 +58,12 @@
     const dot = path.lastIndexOf(".");
     if (dot < 0) return false;
     return ALLOWED.includes(path.slice(dot + 1).toLowerCase());
+  }
+
+  function toggleStem(id: string): void {
+    selected = selected.includes(id)
+      ? selected.filter((item) => item !== id)
+      : [...selected, id];
   }
 
   function addPaths(paths: string[]): void {
@@ -69,26 +86,13 @@
 
   async function addFiles(): Promise<void> {
     try {
-      const selected = await open({
+      const selectedFiles = await open({
         title: "Выберите аудиофайлы",
         multiple: true,
         filters: [{ name: "Аудиофайлы", extensions: ALLOWED }],
       });
-      if (!selected) return;
-      addPaths(Array.isArray(selected) ? selected : [selected]);
-    } catch (error) {
-      errorText = describeError(error);
-    }
-  }
-
-  async function chooseDestination(): Promise<void> {
-    try {
-      const chosen = await open({
-        title: "Выберите папку для стемов",
-        directory: true,
-        multiple: false,
-      });
-      if (chosen && !Array.isArray(chosen)) destination = chosen;
+      if (!selectedFiles) return;
+      addPaths(Array.isArray(selectedFiles) ? selectedFiles : [selectedFiles]);
     } catch (error) {
       errorText = describeError(error);
     }
@@ -111,17 +115,18 @@
       errorText = "Выберите аудиофайлы.";
       return;
     }
-    if (destination === "") {
-      errorText = "Выберите папку для стемов.";
+    if (selected.length === 0) {
+      errorText = "Выберите хотя бы один стем.";
       return;
     }
     errorText = "";
     successText = "";
+    pendingDir = null;
     percent = 0;
     status = "Подготовка...";
     pending = [];
     try {
-      const id = await commands.stemsStart({ files, destination });
+      const id = await commands.stemsStart({ files, stems: selected });
       jobId = id;
       const early = pending.filter((event) => event.job_id === id);
       pending = [];
@@ -129,6 +134,27 @@
     } catch (error) {
       status = "";
       pending = [];
+      errorText = describeError(error);
+    }
+  }
+
+  /** Спрашивает папку уже после успешного разделения. */
+  async function offerSave(dir: string): Promise<void> {
+    try {
+      const chosen = await open({
+        title: "Выберите папку для стемов",
+        directory: true,
+        multiple: false,
+      });
+      const destination = chosen && !Array.isArray(chosen) ? chosen : null;
+      if (!destination) {
+        pendingDir = dir;
+        return;
+      }
+      successText = `Стемы сохранены: ${await commands.saveStems(dir, destination)}`;
+      pendingDir = null;
+    } catch (error) {
+      pendingDir = dir;
       errorText = describeError(error);
     }
   }
@@ -170,7 +196,8 @@
         jobId = null;
         percent = 100;
         status = "Разделение завершено.";
-        successText = event.message;
+        if (event.path) void offerSave(event.path);
+        else successText = event.message;
         break;
       case "canceled":
         jobId = null;
@@ -225,8 +252,7 @@
     {#if files.length === 0}
       <p class="muted">
         Перетащите аудиофайлы в окно или нажмите «Добавить файлы». Поддерживаются
-        mp3, wav, flac, aac, ogg, m4a. Каждый файл разделяется на вокал, ударные,
-        бас и остальное (модель htdemucs).
+        mp3, wav, flac, aac, ogg, m4a. Разделение идёт моделью htdemucs.
       </p>
     {:else}
       <ul class="files">
@@ -246,16 +272,24 @@
       </ul>
     {/if}
 
-    <div class="actions">
-      <button onclick={() => void chooseDestination()} disabled={busy}>Папка для стемов</button>
-      <span class="path" title={destination}>
-        {destination || "папка не выбрана"}
-      </span>
-    </div>
+    <fieldset class="stems" disabled={busy}>
+      <legend>Стемы в результате</legend>
+      {#each STEMS as stem (stem.id)}
+        <label>
+          <input
+            type="checkbox"
+            checked={selected.includes(stem.id)}
+            onchange={() => toggleStem(stem.id)}
+          />
+          {stem.label}
+        </label>
+      {/each}
+    </fieldset>
 
     <p class="muted">
-      Для каждого файла создаётся подпапка с четырьмя стемами в формате wav.
-      Разделение идёт на процессоре и может занять несколько минут на трек.
+      Demucs всегда считает все четыре стема, поэтому лишние можно просто не
+      сохранять. Место сохранения выбирается после разделения. Каждый файл
+      получает свою подпапку; готовые стемы не перезаписываются.
     </p>
 
     <div class="actions">
@@ -265,6 +299,9 @@
         <button class="primary" disabled={!canStart} onclick={() => void start()}>
           Разделить на стемы
         </button>
+      {/if}
+      {#if pendingDir !== null && !busy}
+        <button onclick={() => void offerSave(pendingDir as string)}>Сохранить стемы</button>
       {/if}
     </div>
 
@@ -311,6 +348,26 @@
     gap: 8px;
   }
 
+  .stems {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 12px;
+    margin: 0;
+  }
+
+  .stems legend {
+    padding: 0 4px;
+  }
+
+  .stems label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
   .files {
     list-style: none;
     margin: 0;
@@ -335,14 +392,6 @@
   }
 
   .name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    user-select: text;
-  }
-
-  .path {
-    color: var(--muted);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

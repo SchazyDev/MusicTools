@@ -972,20 +972,26 @@ def tags_write(request, job_id):
 # ---------------------------------------------------------------------------
 
 def stems(request, job_id, cancel_event):
-    """Разделяет очередь на стемы; ошибки собираются по файлам."""
+    """Разделяет очередь на стемы во временную папку задания."""
     import utils.stems as stems_module
 
     files = [str(item) for item in request.get("files") or []]
     if not files:
         raise ValueError("Выберите файлы для разделения.")
-    destination = str(request.get("destination") or "").strip()
-    if not destination or not os.path.isdir(destination):
-        raise ValueError("Выберите существующую папку для стемов.")
+    selected = [str(item) for item in request.get("stems") or []]
+    if not selected:
+        raise ValueError("Выберите хотя бы один стем.")
+    unknown = [stem for stem in selected if stem not in stems_module.STEMS]
+    if unknown:
+        raise ValueError(f"Неизвестный стем: {', '.join(unknown)}")
     if not stems_module.has_model():
         raise RuntimeError(
             "Модель Demucs не найдена в установке. Переустановите Music Tools."
         )
 
+    # Результат живёт в %TEMP%: место сохранения выбирается после задания,
+    # и Rust переносит папку только оттуда.
+    destination = tempfile.mkdtemp(prefix="music_tools_stems_")
     total = len(files)
     errors = []
     for index, source in enumerate(files):
@@ -1001,7 +1007,8 @@ def stems(request, job_id, cancel_event):
 
         try:
             stems_module.separate_file(
-                sys.executable, BUNDLED_FFMPEG, source, destination, cancel_event, on_progress
+                sys.executable, BUNDLED_FFMPEG, source, destination, selected,
+                cancel_event, on_progress,
             )
         except CancelException:
             raise
@@ -1009,10 +1016,11 @@ def stems(request, job_id, cancel_event):
             errors.append(f"Не удалось разделить {name}: {exc}")
 
     if errors:
+        shutil.rmtree(destination, ignore_errors=True)
         raise RuntimeError("Некоторые файлы не были разделены:\n" + "\n".join(errors))
 
     emit({"id": job_id, "event": "progress", "percent": 100})
-    return {"path": destination, "message": f"Стемы сохранены: {destination}"}
+    return {"path": destination, "message": "Разделение завершено."}
 
 
 def run_request(request):

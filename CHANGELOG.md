@@ -5,6 +5,22 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии следуют [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [2.5.1] - 2026-12-04
+
+### Изменено
+
+- «Стемы»: место сохранения выбирается после разделения — как в
+  «Конвертации». Готовые стемы лежат во временной папке, пользователь
+  выбирает папку и подтверждает сохранение.
+- «Стемы»: можно выбрать, какие дорожки сохранять (вокал, ударные, бас,
+  остальное). Demucs считает все четыре, лишние просто не сохраняются.
+
+### Исправлено
+
+- Ошибка «неизвестная операция: stems» после автообновления: обновление
+  заменяет только exe, а Python-движок остаётся старым. Эту версию нужно
+  поставить установщиком.
+
 ## [2.5.0] - 2026-12-03
 
 ### Добавлено
@@ -363,7 +379,8 @@
 - Автозапуск вместе с Windows.
 - Автообновление через GitHub Releases.
 
-[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.5.0...HEAD
+[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.5.1...HEAD
+[2.5.1]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.5.1
 [2.5.0]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.5.0
 [2.4.4]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.4.4
 [2.3.6]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.3.6

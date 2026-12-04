@@ -1,7 +1,8 @@
 //! Разделение трека на стемы (Demucs, CPU).
 //!
 //! Модель, веса и сам Demucs лежат во встроенном Python. Rust проверяет
-//! параметры, запускает операцию `stems` и возвращает папку с результатом.
+//! параметры, запускает операцию `stems` и возвращает временную папку с
+//! результатом: место сохранения пользователь выбирает после задания.
 
 use std::path::{Path, PathBuf};
 
@@ -13,12 +14,15 @@ use crate::tools::engine::{self, Outcome};
 /// Расширения, которые принимает вкладка. Вход всё равно декодируется ffmpeg.
 pub const ALLOWED_EXTENSIONS: [&str; 6] = ["mp3", "wav", "flac", "aac", "ogg", "m4a"];
 
+/// Стемы, которые умеет отдавать Demucs (порядок вкладки).
+pub const ALLOWED_STEMS: [&str; 4] = ["vocals", "drums", "bass", "other"];
+
 /// Параметры задания из IPC.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StemsParams {
     pub files: Vec<String>,
-    /// Существующая папка: стемы пишутся прямо в неё.
-    pub destination: String,
+    /// Какие стемы сохранить; пустой список — ошибка.
+    pub stems: Vec<String>,
 }
 
 /// Поддерживается ли расширение файла.
@@ -60,26 +64,33 @@ pub fn validated_files(files: &[String]) -> JobResult<Vec<PathBuf>> {
     Ok(accepted)
 }
 
-/// Проверяет папку результата: она должна существовать.
-pub fn validated_destination(raw: &str) -> JobResult<PathBuf> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(JobError::Failed("Выберите папку для стемов.".to_owned()));
+/// Проверяет и нормализует выбор стемов: только известные, без повторов.
+pub fn validated_stems(stems: &[String]) -> JobResult<Vec<String>> {
+    if stems.is_empty() {
+        return Err(JobError::Failed("Выберите хотя бы один стем.".to_owned()));
     }
-    let path = PathBuf::from(trimmed);
-    if !path.is_dir() {
-        return Err(JobError::Failed(format!(
-            "Папка для стемов не найдена: {}",
-            path.display()
-        )));
+    let mut selected: Vec<String> = Vec::new();
+    for raw in stems {
+        let name = raw.trim().to_ascii_lowercase();
+        if !ALLOWED_STEMS.contains(&name.as_str()) {
+            return Err(JobError::Failed(format!(
+                "Неизвестный стем: {raw}. Доступны: {}.",
+                ALLOWED_STEMS.join(", ")
+            )));
+        }
+        if !selected.contains(&name) {
+            selected.push(name);
+        }
     }
-    Ok(path)
+    // Порядок результата не зависит от порядка галочек в интерфейсе.
+    selected.sort_by_key(|name| ALLOWED_STEMS.iter().position(|s| s == name));
+    Ok(selected)
 }
 
 /// Выполняет задание разделения.
 pub async fn run_job(ctx: &JobContext, params: StemsParams) -> JobOutcome {
     match execute(ctx, &params).await {
-        Ok(dir) => JobOutcome::ok_with_path(format!("Стемы сохранены: {dir}"), dir),
+        Ok(dir) => JobOutcome::ok_with_path("Разделение завершено.".to_owned(), dir),
         Err(JobError::Cancelled) => JobOutcome::Canceled,
         Err(JobError::Failed(message)) => JobOutcome::failed(message),
     }
@@ -87,18 +98,20 @@ pub async fn run_job(ctx: &JobContext, params: StemsParams) -> JobOutcome {
 
 async fn execute(ctx: &JobContext, params: &StemsParams) -> JobResult<String> {
     let files = validated_files(&params.files)?;
-    let destination = validated_destination(&params.destination)?;
+    let stems = validated_stems(&params.stems)?;
 
     let request = serde_json::json!({
         "id": ctx.job_id(),
         "op": "stems",
         "files": files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
-        "destination": destination.display().to_string(),
+        "stems": stems,
     });
 
     match engine::run_task(ctx, request, ctx.job_id()).await {
         Ok(Outcome::Ok { path, message, .. }) => {
-            let dir = path.unwrap_or_else(|| destination.display().to_string());
+            let dir = path.ok_or_else(|| {
+                JobError::Failed("Движок не вернул папку со стемами.".to_owned())
+            })?;
             ctx.progress(100);
             ctx.status(message);
             Ok(dir)
@@ -130,8 +143,26 @@ mod tests {
     }
 
     #[test]
-    fn missing_destination_is_rejected() {
-        assert!(validated_destination("").is_err());
-        assert!(validated_destination(r"C:\no\such\dir\for\stems").is_err());
+    fn empty_stem_selection_is_rejected() {
+        let error = validated_stems(&[]).expect_err("пустой список");
+        assert!(error.to_string().contains("хотя бы один стем"));
+    }
+
+    #[test]
+    fn unknown_stem_is_rejected() {
+        let error = validated_stems(&["vocals".to_owned(), "piano".to_owned()])
+            .expect_err("неизвестный стем");
+        assert!(error.to_string().contains("piano"));
+    }
+
+    #[test]
+    fn stems_are_deduplicated_and_ordered() {
+        let stems = validated_stems(&[
+            "other".to_owned(),
+            "VOCALS".to_owned(),
+            "vocals".to_owned(),
+        ])
+        .expect("выбор стемов");
+        assert_eq!(stems, ["vocals", "other"]);
     }
 }

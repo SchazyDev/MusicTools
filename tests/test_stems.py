@@ -113,3 +113,37 @@ def test_unique_dir_never_overwrites(tmp_path):
     assert Path(stems.unique_dir(str(parent), "song")) == parent / "song (2)"
     (parent / "song (2)").mkdir()
     assert Path(stems.unique_dir(str(parent), "song")) == parent / "song (3)"
+
+
+def test_copy_selected_keeps_only_requested_stems(tmp_path):
+    produced = tmp_path / "produced"
+    produced.mkdir()
+    for name in stems.STEMS:
+        (produced / f"{name}.wav").write_bytes(b"wav")
+    target = tmp_path / "song"
+
+    stems.copy_selected(str(produced), str(target), ["vocals", "bass"])
+
+    assert sorted(p.name for p in target.iterdir()) == ["bass.wav", "vocals.wav"]
+    assert (produced / "drums.wav").is_file(), "невыбранные стемы не трогаем"
+
+
+def test_copy_selected_reports_missing_stem(tmp_path):
+    produced = tmp_path / "produced"
+    produced.mkdir()
+    with pytest.raises(RuntimeError, match="vocals"):
+        stems.copy_selected(str(produced), str(tmp_path / "song"), ["vocals"])
+
+
+def test_sidecar_rejects_empty_stem_selection():
+    from utils import sidecar
+
+    with pytest.raises(ValueError, match="хотя бы один стем"):
+        sidecar.stems({"files": ["song.mp3"], "stems": []}, 1, None)
+
+
+def test_sidecar_rejects_unknown_stem():
+    from utils import sidecar
+
+    with pytest.raises(ValueError, match="piano"):
+        sidecar.stems({"files": ["song.mp3"], "stems": ["piano"]}, 1, None)

@@ -197,8 +197,22 @@ def _decode(ffmpeg, source, target, cancel_event):
         raise RuntimeError(f"ffmpeg не смог прочитать файл: {detail[:300]}")
 
 
-def separate_file(python, ffmpeg, source, destination, cancel_event, on_progress):
-    """Разделяет один файл в `<destination>/<имя трека>/`."""
+def copy_selected(produced, target, selected):
+    """Переносит выбранные стемы Demucs в папку результата."""
+    os.makedirs(target)
+    for stem in selected:
+        path = os.path.join(produced, f"{stem}.wav")
+        if not os.path.isfile(path):
+            raise RuntimeError(f"Demucs не создал стем «{stem}»")
+        shutil.move(path, os.path.join(target, f"{stem}.wav"))
+
+
+def separate_file(python, ffmpeg, source, destination, selected, cancel_event, on_progress):
+    """Разделяет один файл в `<destination>/<имя трека>/`.
+
+    Demucs всегда считает все четыре стема; `selected` решает, какие из них
+    попадут в результат.
+    """
     temp = tempfile.mkdtemp(prefix="music_tools_stems_")
     try:
         wav = os.path.join(temp, "input.wav")
@@ -253,12 +267,7 @@ def separate_file(python, ffmpeg, source, destination, cancel_event, on_progress
             raise RuntimeError("Demucs не создал файлы стемов")
 
         target = unique_dir(destination, safe_stem(source))
-        os.makedirs(target)
-        for stem in STEMS:
-            path = os.path.join(produced, f"{stem}.wav")
-            if not os.path.isfile(path):
-                raise RuntimeError(f"Demucs не создал стем «{stem}»")
-            shutil.move(path, os.path.join(target, f"{stem}.wav"))
+        copy_selected(produced, target, selected)
         return target
     finally:
         shutil.rmtree(temp, ignore_errors=True)
