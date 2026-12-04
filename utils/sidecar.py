@@ -978,13 +978,16 @@ def stems(request, job_id, cancel_event):
     files = [str(item) for item in request.get("files") or []]
     if not files:
         raise ValueError("Выберите файлы для разделения.")
+    six_stems = bool(request.get("six_stems"))
+    model = stems_module.MODEL_6 if six_stems else stems_module.MODEL_4
+    allowed = stems_module.STEMS_6 if six_stems else stems_module.STEMS_4
     selected = [str(item) for item in request.get("stems") or []]
     if not selected:
         raise ValueError("Выберите хотя бы один стем.")
-    unknown = [stem for stem in selected if stem not in stems_module.STEMS]
+    unknown = [stem for stem in selected if stem not in allowed]
     if unknown:
         raise ValueError(f"Неизвестный стем: {', '.join(unknown)}")
-    if not stems_module.has_model():
+    if not stems_module.has_model(model):
         raise RuntimeError(
             "Модель Demucs не найдена в установке. Переустановите Music Tools."
         )
@@ -1007,7 +1010,7 @@ def stems(request, job_id, cancel_event):
 
         try:
             stems_module.separate_file(
-                sys.executable, BUNDLED_FFMPEG, source, destination, selected,
+                sys.executable, BUNDLED_FFMPEG, source, destination, model, selected,
                 cancel_event, on_progress,
             )
         except CancelException:

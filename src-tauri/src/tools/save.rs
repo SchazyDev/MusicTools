@@ -79,10 +79,10 @@ pub fn save_file(source: &str, destination: &str) -> JobResult<String> {
     Ok(destination.display().to_string())
 }
 
-/// Переносит всё содержимое временного каталога в выбранную папку.
+/// Переносит все файлы из временного каталога в выбранную папку.
 ///
-/// Подкаталоги (стемы одного трека) переносятся целиком; при совпадении имени
-/// получают суффикс, как и файлы.
+/// Стемы одного трека лежат плоско: `Judas_Vocals.wav`. При совпадении имени
+/// файл получает суффикс, как и в `save_file`.
 pub fn save_dir(source: &str, destination: &str) -> JobResult<String> {
     let source = PathBuf::from(source.trim());
     let destination = PathBuf::from(destination.trim());
@@ -114,29 +114,10 @@ fn move_path(source: &Path, destination: &Path) -> JobResult<()> {
     if fs::rename(source, destination).is_ok() {
         return Ok(());
     }
-    if source.is_dir() {
-        return move_dir(source, destination);
-    }
     fs::copy(source, destination)
         .map_err(|e| JobError::Failed(format!("не удалось сохранить файл: {e}")))?;
     fs::remove_file(source)
         .map_err(|e| JobError::Failed(format!("не удалось убрать временный файл: {e}")))?;
-    Ok(())
-}
-
-/// Копирует каталог целиком и удаляет источник (перенос между дисками).
-fn move_dir(source: &Path, destination: &Path) -> JobResult<()> {
-    fs::create_dir_all(destination).map_err(|e| {
-        JobError::Failed(format!("не удалось создать каталог {}: {e}", destination.display()))
-    })?;
-    let entries = fs::read_dir(source)
-        .map_err(|e| JobError::Failed(format!("не удалось прочитать {}: {e}", source.display())))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| JobError::Failed(format!("не удалось прочитать файл: {e}")))?;
-        move_path(&entry.path(), &destination.join(entry.file_name()))?;
-    }
-    fs::remove_dir(source)
-        .map_err(|e| JobError::Failed(format!("не удалось убрать временный каталог: {e}")))?;
     Ok(())
 }
 
@@ -232,24 +213,21 @@ mod tests {
     }
 
     #[test]
-    fn moves_nested_stem_folders_without_overwriting() {
+    fn moves_stem_files_without_overwriting() {
         let job = job_dir("save_test_stems").expect("каталог");
-        let track = job.join("song");
-        fs::create_dir_all(&track).expect("папка трека");
-        temp_file(&track, "vocals.wav");
-        temp_file(&track, "drums.wav");
+        temp_file(&job, "song_Vocals.wav");
+        temp_file(&job, "song_Drums.wav");
 
         let destination = std::env::temp_dir().join("save_test_stems_out");
         let _ = fs::remove_dir_all(&destination);
-        fs::create_dir_all(destination.join("song")).expect("чужая папка");
-        temp_file(&destination.join("song"), "vocals.wav");
+        fs::create_dir_all(&destination).expect("папка");
+        temp_file(&destination, "song_Vocals.wav");
 
         save_dir(&job.display().to_string(), &destination.display().to_string())
             .expect("сохранение");
 
-        assert!(destination.join("song").join("vocals.wav").is_file());
-        assert!(destination.join("song (1)").join("vocals.wav").is_file());
-        assert!(destination.join("song (1)").join("drums.wav").is_file());
+        assert!(destination.join("song_Vocals (1).wav").is_file());
+        assert!(destination.join("song_Drums.wav").is_file());
         assert!(!job.exists());
         let _ = fs::remove_dir_all(&destination);
     }

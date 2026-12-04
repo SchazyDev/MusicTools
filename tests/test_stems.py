@@ -27,7 +27,8 @@ def torch_homes(tmp_path, monkeypatch):
     local = tmp_path / "local"
     profile = local / "MusicTools" / "torch"
     (profile / stems.CHECKPOINT_DIR).mkdir(parents=True)
-    (profile / stems.CHECKPOINT_DIR / "955717e8-8726e21a.th").write_bytes(b"")
+    checkpoint = stems.CHECKPOINTS[stems.MODEL_4]
+    (profile / stems.CHECKPOINT_DIR / checkpoint).write_bytes(b"th")
     monkeypatch.setattr(stems, "engine_root", lambda: str(tmp_path / "resources"))
     monkeypatch.setenv("LOCALAPPDATA", str(local))
     return resources, profile
@@ -35,8 +36,9 @@ def torch_homes(tmp_path, monkeypatch):
 
 def test_model_found_in_profile_when_resources_empty(torch_homes):
     _resources, profile = torch_homes
-    assert stems.has_model()
-    assert Path(stems.torch_home()) == profile
+    assert stems.has_model(stems.MODEL_4)
+    assert not stems.has_model(stems.MODEL_6)
+    assert Path(stems.torch_home(stems.MODEL_4)) == profile
 
 
 def test_no_model_without_checkpoint(tmp_path, monkeypatch):
@@ -44,8 +46,9 @@ def test_no_model_without_checkpoint(tmp_path, monkeypatch):
     resources.mkdir(parents=True)
     monkeypatch.setattr(stems, "engine_root", lambda: str(tmp_path / "resources"))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
-    assert not stems.has_model()
-    assert Path(stems.torch_home()) == resources
+    assert not stems.has_model(stems.MODEL_4)
+    assert not stems.has_model(stems.MODEL_6)
+    assert Path(stems.torch_home(stems.MODEL_4)) == resources
 
 
 def test_candidates_start_with_resources(monkeypatch, tmp_path):
@@ -106,33 +109,39 @@ def test_safe_stem_removes_windows_forbidden_characters():
     assert len(stems.safe_stem("x" * 200)) == 80
 
 
-def test_unique_dir_never_overwrites(tmp_path):
+def test_unique_path_never_overwrites(tmp_path):
     parent = tmp_path
-    assert Path(stems.unique_dir(str(parent), "song")) == parent / "song"
-    (parent / "song").mkdir()
-    assert Path(stems.unique_dir(str(parent), "song")) == parent / "song (2)"
-    (parent / "song (2)").mkdir()
-    assert Path(stems.unique_dir(str(parent), "song")) == parent / "song (3)"
+    assert Path(stems.unique_path(str(parent), "song_Vocals.wav")) == parent / "song_Vocals.wav"
+    (parent / "song_Vocals.wav").write_bytes(b"")
+    assert Path(stems.unique_path(str(parent), "song_Vocals.wav")) == parent / "song_Vocals (2).wav"
+    (parent / "song_Vocals (2).wav").write_bytes(b"")
+    assert Path(stems.unique_path(str(parent), "song_Vocals.wav")) == parent / "song_Vocals (3).wav"
 
 
-def test_copy_selected_keeps_only_requested_stems(tmp_path):
+def test_copy_selected_names_files_after_source(tmp_path):
     produced = tmp_path / "produced"
     produced.mkdir()
-    for name in stems.STEMS:
+    for name in stems.STEMS_4:
         (produced / f"{name}.wav").write_bytes(b"wav")
-    target = tmp_path / "song"
+    destination = tmp_path / "out"
+    destination.mkdir()
 
-    stems.copy_selected(str(produced), str(target), ["vocals", "bass"])
+    stems.copy_selected(str(produced), str(destination), "Judas.mp3", ["vocals", "other"])
 
-    assert sorted(p.name for p in target.iterdir()) == ["bass.wav", "vocals.wav"]
+    assert sorted(p.name for p in destination.iterdir()) == [
+        "Judas_Instruments.wav",
+        "Judas_Vocals.wav",
+    ]
     assert (produced / "drums.wav").is_file(), "невыбранные стемы не трогаем"
 
 
 def test_copy_selected_reports_missing_stem(tmp_path):
     produced = tmp_path / "produced"
     produced.mkdir()
+    destination = tmp_path / "out"
+    destination.mkdir()
     with pytest.raises(RuntimeError, match="vocals"):
-        stems.copy_selected(str(produced), str(tmp_path / "song"), ["vocals"])
+        stems.copy_selected(str(produced), str(destination), "song.mp3", ["vocals"])
 
 
 def test_sidecar_rejects_empty_stem_selection():
@@ -147,3 +156,33 @@ def test_sidecar_rejects_unknown_stem():
 
     with pytest.raises(ValueError, match="piano"):
         sidecar.stems({"files": ["song.mp3"], "stems": ["piano"]}, 1, None)
+
+
+def test_sidecar_accepts_piano_in_six_stem_mode(tmp_path, monkeypatch):
+    from utils import sidecar
+
+    checkpoint = tmp_path / "torch" / stems.CHECKPOINT_DIR / stems.CHECKPOINTS[stems.MODEL_6]
+    checkpoint.parent.mkdir(parents=True)
+    checkpoint.write_bytes(b"th")
+    monkeypatch.setattr(stems, "engine_root", lambda: str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+
+    calls = []
+    monkeypatch.setattr(stems, "separate_file", lambda *args: calls.append(args))
+    monkeypatch.setattr(sidecar.tempfile, "mkdtemp", lambda **kwargs: str(tmp_path / "job"))
+    (tmp_path / "job").mkdir()
+    (tmp_path / "song.mp3").write_bytes(b"")
+
+    class Event:
+        def is_set(self):
+            return False
+
+    result = sidecar.stems(
+        {"files": [str(tmp_path / "song.mp3")], "stems": ["piano"], "six_stems": True},
+        1,
+        Event(),
+    )
+
+    assert result["path"] == str(tmp_path / "job")
+    assert calls and calls[0][4] == stems.MODEL_6
+    assert calls[0][5] == ["piano"]

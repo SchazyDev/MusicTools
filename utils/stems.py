@@ -1,9 +1,10 @@
-"""Разделение трека на стемы через Demucs (htdemucs, CPU).
+"""Разделение трека на стемы через Demucs (CPU).
 
-Модель и веса лежат в ресурсах: `torch/hub/checkpoints`. Demucs запускается
-отдельным процессом на каждый файл: отмена убивает только текущий трек, а
-память освобождается между файлами. Входной файл сначала декодируется в WAV
-общим ffmpeg, поэтому кодеку Demucs доверять не приходится.
+Две модели: `htdemucs` (4 стема) и `htdemucs_6s` (6 стемов). Веса лежат в
+ресурсах: `torch/hub/checkpoints`. Demucs запускается отдельным процессом на
+каждый файл: отмена убивает только текущий трек, а память освобождается между
+файлами. Входной файл сначала декодируется в WAV общим ffmpeg, поэтому кодеку
+Demucs доверять не приходится.
 """
 
 import os
@@ -15,15 +16,34 @@ import time
 
 from utils.constants import CancelException
 
-#: Порядок стемов в папке результата.
-STEMS = ("vocals", "drums", "bass", "other")
+#: Стемы каждой модели в порядке интерфейса.
+STEMS_4 = ("vocals", "drums", "bass", "other")
+STEMS_6 = ("vocals", "drums", "bass", "guitar", "piano", "other")
+
+#: Имя модели Demucs для 4 и 6 стемов.
+MODEL_4 = "htdemucs"
+MODEL_6 = "htdemucs_6s"
+
+#: Файл весов каждой модели внутри `TORCH_HOME`.
+CHECKPOINTS = {
+    MODEL_4: "955717e8-8726e21a.th",
+    MODEL_6: "5c90dfd2-34c22ccb.th",
+}
+
+#: Как стем называется в имени файла: `Трек_Vocals.wav`.
+STEM_LABELS = {
+    "vocals": "Vocals",
+    "drums": "Drums",
+    "bass": "Bass",
+    "guitar": "Guitar",
+    "piano": "Piano",
+    # В Demucs это «other»: всё, что не вокал, ударные, бас и гитара с пиано.
+    "other": "Instruments",
+}
 
 #: Процент, который выводится, когда Demucs закончил и осталось только
 #: переложить файлы: 100% ставит задание.
 STEMS_DONE_PERCENT = 95
-
-#: Модель Demucs: четыре стема, веса уже лежат в установке.
-MODEL = "htdemucs"
 
 #: Путь к весам внутри `TORCH_HOME`.
 CHECKPOINT_DIR = os.path.join("hub", "checkpoints")
@@ -48,24 +68,24 @@ def _torch_candidates():
     return candidates
 
 
-def _has_checkpoint(path):
-    directory = os.path.join(path, CHECKPOINT_DIR)
+def _has_checkpoint(path, model):
+    checkpoint = os.path.join(path, CHECKPOINT_DIR, CHECKPOINTS[model])
     try:
-        return any(name.endswith(".th") for name in os.listdir(directory))
+        return os.path.isfile(checkpoint) and os.path.getsize(checkpoint) > 0
     except OSError:
         return False
 
 
-def has_model():
-    """Есть ли веса Demucs в установке или в профиле пользователя."""
-    return any(_has_checkpoint(path) for path in _torch_candidates())
+def has_model(model):
+    """Есть ли веса нужной модели в установке или в профиле пользователя."""
+    return any(_has_checkpoint(path, model) for path in _torch_candidates())
 
 
-def torch_home():
+def torch_home(model):
     """Каталог, который Demucs получит в `TORCH_HOME`."""
     candidates = _torch_candidates()
     for path in candidates:
-        if _has_checkpoint(path):
+        if _has_checkpoint(path, model):
             return path
     return candidates[0]
 
@@ -81,12 +101,13 @@ def safe_stem(name):
     return cleaned[:80].strip() or "track"
 
 
-def unique_dir(parent, name):
-    """Свободная папка `name`, `name (2)`, ... внутри `parent`."""
+def unique_path(parent, name):
+    """Свободный путь `name`, `name (2)`, ... внутри `parent`."""
     candidate = os.path.join(parent, name)
     index = 2
     while os.path.exists(candidate):
-        candidate = os.path.join(parent, f"{name} ({index})")
+        stem, extension = os.path.splitext(name)
+        candidate = os.path.join(parent, f"{stem} ({index}){extension}")
         index += 1
     return candidate
 
@@ -197,21 +218,25 @@ def _decode(ffmpeg, source, target, cancel_event):
         raise RuntimeError(f"ffmpeg не смог прочитать файл: {detail[:300]}")
 
 
-def copy_selected(produced, target, selected):
-    """Переносит выбранные стемы Demucs в папку результата."""
-    os.makedirs(target)
+def copy_selected(produced, destination, source, selected):
+    """Переносит выбранные стемы в папку результата под именем трека.
+
+    Файлы называются `<имя исходника>_<Stem>.wav`: «Judas_Vocals.wav».
+    """
+    base = safe_stem(source)
     for stem in selected:
         path = os.path.join(produced, f"{stem}.wav")
         if not os.path.isfile(path):
             raise RuntimeError(f"Demucs не создал стем «{stem}»")
-        shutil.move(path, os.path.join(target, f"{stem}.wav"))
+        name = f"{base}_{STEM_LABELS[stem]}.wav"
+        shutil.move(path, unique_path(destination, name))
 
 
-def separate_file(python, ffmpeg, source, destination, selected, cancel_event, on_progress):
-    """Разделяет один файл в `<destination>/<имя трека>/`.
+def separate_file(python, ffmpeg, source, destination, model, selected, cancel_event, on_progress):
+    """Разделяет один файл, складывая выбранные стемы прямо в `destination`.
 
-    Demucs всегда считает все четыре стема; `selected` решает, какие из них
-    попадут в результат.
+    Demucs считает все стемы модели; `selected` решает, какие попадут в
+    результат.
     """
     temp = tempfile.mkdtemp(prefix="music_tools_stems_")
     try:
@@ -223,7 +248,7 @@ def separate_file(python, ffmpeg, source, destination, selected, cancel_event, o
         log_path = os.path.join(temp, "demucs.log")
         env = dict(
             os.environ,
-            TORCH_HOME=torch_home(),
+            TORCH_HOME=torch_home(model),
             PYTHONUTF8="1",
             PYTHONIOENCODING="utf-8",
             PYTHONDONTWRITEBYTECODE="1",
@@ -232,7 +257,7 @@ def separate_file(python, ffmpeg, source, destination, selected, cancel_event, o
         # встроенного Python на Windows способен зависнуть без причины.
         with open(log_path, "wb") as log_file:
             process = subprocess.Popen(
-                [python, "-m", "demucs", "--device", "cpu", "--name", MODEL, "--out", out, wav],
+                [python, "-m", "demucs", "--device", "cpu", "--name", model, "--out", out, wav],
                 stdin=subprocess.DEVNULL,
                 stdout=log_file,
                 stderr=subprocess.STDOUT,
@@ -262,12 +287,11 @@ def separate_file(python, ffmpeg, source, destination, selected, cancel_event, o
             raise RuntimeError(f"Demucs завершился с ошибкой: {detail}")
         on_progress(STEMS_DONE_PERCENT)
 
-        produced = os.path.join(out, MODEL, "input")
+        produced = os.path.join(out, model, "input")
         if not os.path.isdir(produced):
             raise RuntimeError("Demucs не создал файлы стемов")
 
-        target = unique_dir(destination, safe_stem(source))
-        copy_selected(produced, target, selected)
-        return target
+        copy_selected(produced, destination, source, selected)
+        return destination
     finally:
         shutil.rmtree(temp, ignore_errors=True)

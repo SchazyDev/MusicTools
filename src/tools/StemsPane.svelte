@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * Вкладка «Стемы»: разделение треков на вокал, ударные, бас и остальное.
+   * Вкладка «Стемы»: разделение треков на 4 или 6 стемов моделью Demucs.
    *
    * Модель Demucs работает в Python-движке; здесь очередь файлов, выбор
    * нужных стемов, общий прогресс по очереди и отмена. Результат сначала
@@ -22,16 +22,25 @@
 
   const ALLOWED = ["mp3", "wav", "flac", "aac", "ogg", "m4a"];
 
-  /** Все стемы в порядке вывода; подписи для интерфейса. */
-  const STEMS: { id: string; label: string }[] = [
+  /** Все стемы каждой модели: порядок и подписи для интерфейса. */
+  const STEMS_4: { id: string; label: string }[] = [
     { id: "vocals", label: "Вокал" },
     { id: "drums", label: "Ударные" },
     { id: "bass", label: "Бас" },
-    { id: "other", label: "Остальное" },
+    { id: "other", label: "Инструменты" },
+  ];
+  const STEMS_6: { id: string; label: string }[] = [
+    { id: "vocals", label: "Вокал" },
+    { id: "drums", label: "Ударные" },
+    { id: "bass", label: "Бас" },
+    { id: "guitar", label: "Гитара" },
+    { id: "piano", label: "Пиано" },
+    { id: "other", label: "Инструменты" },
   ];
 
   let files = $state<string[]>([]);
-  let selected = $state<string[]>(STEMS.map((stem) => stem.id));
+  let sixStems = $state(false);
+  let selected = $state<string[]>(STEMS_4.map((stem) => stem.id));
 
   let jobId = $state<number | null>(null);
   /** Временная папка готового задания: ждёт выбора места сохранения. */
@@ -47,6 +56,7 @@
   let unlistenDrop: (() => void) | null = null;
 
   const busy = $derived(jobId !== null);
+  const stems = $derived(sixStems ? STEMS_6 : STEMS_4);
   const canStart = $derived(files.length > 0 && selected.length > 0 && !busy);
 
   function fileName(path: string): string {
@@ -64,6 +74,11 @@
     selected = selected.includes(id)
       ? selected.filter((item) => item !== id)
       : [...selected, id];
+  }
+
+  function setSixStems(value: boolean): void {
+    sixStems = value;
+    selected = (value ? STEMS_6 : STEMS_4).map((stem) => stem.id);
   }
 
   function addPaths(paths: string[]): void {
@@ -126,7 +141,7 @@
     status = "Подготовка...";
     pending = [];
     try {
-      const id = await commands.stemsStart({ files, stems: selected });
+      const id = await commands.stemsStart({ files, stems: selected, six_stems: sixStems });
       jobId = id;
       const early = pending.filter((event) => event.job_id === id);
       pending = [];
@@ -252,7 +267,8 @@
     {#if files.length === 0}
       <p class="muted">
         Перетащите аудиофайлы в окно или нажмите «Добавить файлы». Поддерживаются
-        mp3, wav, flac, aac, ogg, m4a. Разделение идёт моделью htdemucs.
+        mp3, wav, flac, aac, ogg, m4a. Разделение идёт моделями htdemucs (4
+        стема) и htdemucs_6s (6 стемов).
       </p>
     {:else}
       <ul class="files">
@@ -273,8 +289,30 @@
     {/if}
 
     <fieldset class="stems" disabled={busy}>
+      <legend>Модель</legend>
+      <label>
+        <input
+          type="radio"
+          name="stems-mode"
+          checked={!sixStems}
+          onchange={() => setSixStems(false)}
+        />
+        4 стема
+      </label>
+      <label>
+        <input
+          type="radio"
+          name="stems-mode"
+          checked={sixStems}
+          onchange={() => setSixStems(true)}
+        />
+        6 стемов
+      </label>
+    </fieldset>
+
+    <fieldset class="stems" disabled={busy}>
       <legend>Стемы в результате</legend>
-      {#each STEMS as stem (stem.id)}
+      {#each stems as stem (stem.id)}
         <label>
           <input
             type="checkbox"
@@ -287,9 +325,10 @@
     </fieldset>
 
     <p class="muted">
-      Demucs всегда считает все четыре стема, поэтому лишние можно просто не
-      сохранять. Место сохранения выбирается после разделения. Каждый файл
-      получает свою подпапку; готовые стемы не перезаписываются.
+      Demucs считает все стемы выбранной модели, поэтому лишние можно просто не
+      сохранять. Файлы называются «Имя трека_Стем»: «Judas_Vocals.wav»,
+      «Judas_Instruments.wav». Место сохранения выбирается после разделения;
+      готовые файлы не перезаписываются.
     </p>
 
     <div class="actions">

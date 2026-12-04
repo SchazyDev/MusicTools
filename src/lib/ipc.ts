@@ -161,10 +161,11 @@ export interface TagsSharedData {
 // Стемы (`src-tauri/src/tools/stems/mod.rs`)
 // ---------------------------------------------------------------------------
 
-/** `StemsParams`: очередь файлов и выбранные стемы (`vocals`, `drums`, `bass`, `other`). */
+/** `StemsParams`: очередь файлов, выбранные стемы и модель (4 или 6 стемов). */
 export interface StemsParams {
   files: string[];
   stems: string[];
+  six_stems: boolean;
 }
 
 // ---------------------------------------------------------------------------
