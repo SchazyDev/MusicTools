@@ -5,6 +5,20 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии следуют [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [2.5.2] - 2026-12-04
+
+### Изменено
+
+- Автообновление ставит установщик: обновляются и exe, и Python-движок с
+  моделью Demucs. Раньше заменялся только exe, поэтому после обновления
+  вкладка «Стемы» отвечала «неизвестная операция: stems».
+
+### Важно
+
+- Эту версию нужно один раз поставить установщиком: клиенты 2.5.0–2.5.1 ещё
+  не умеют ставить установщик из автообновления. Со следующей версии
+  обновление проходит целиком автоматически.
+
 ## [2.5.1] - 2026-12-04
 
 ### Изменено
@@ -379,7 +393,8 @@
 - Автозапуск вместе с Windows.
 - Автообновление через GitHub Releases.
 
-[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.5.1...HEAD
+[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.5.2...HEAD
+[2.5.2]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.5.2
 [2.5.1]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.5.1
 [2.5.0]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.5.0
 [2.4.4]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.4.4

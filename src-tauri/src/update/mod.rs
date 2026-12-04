@@ -49,6 +49,10 @@ pub struct UpdateInfo {
     pub size: u64,
     pub notes: String,
     pub channel: String,
+    /// Манифест указывает на установщик: обновлять надо им, а не заменой exe.
+    /// Ресурсы движка (`resources`) меняет только установщик.
+    #[serde(default)]
+    pub installer: bool,
 }
 
 /// Ошибка целостности скачанного файла.
@@ -400,6 +404,7 @@ pub async fn fetch_latest_manifest(
             .and_then(|v| v.as_str())
             .unwrap_or(channel)
             .to_owned(),
+        installer: platform.get("payload").and_then(|v| v.as_str()) == Some("installer"),
     }))
 }
 
@@ -540,6 +545,47 @@ exit /b 1\r\n"
     )
 }
 
+/// Скрипт установки обновления установщиком.
+///
+/// Ждёт, пока приложение отпустит exe, и запускает установщик молча (`/S`):
+/// он заменяет и exe, и `resources` (Python-движок, torch, веса модели).
+pub fn build_installer_script(
+    current_exe: &Path,
+    installer: &Path,
+    temp_dir: &Path,
+) -> String {
+    let current = current_exe.display();
+    let setup = installer.display();
+    let temp = temp_dir.display();
+    format!(
+        "@echo off\r\n\
+setlocal\r\n\
+set /a attempts=0\r\n\
+\r\n\
+:wait\r\n\
+set /a attempts+=1\r\n\
+if %attempts% GTR 30 goto giveup\r\n\
+move /Y \"{current}\" \"{current}.old\" >nul 2>&1\r\n\
+if errorlevel 1 (\r\n\
+    timeout /t 1 /nobreak >nul\r\n\
+    goto wait\r\n\
+)\r\n\
+move /Y \"{current}.old\" \"{current}\" >nul 2>&1\r\n\
+if errorlevel 1 goto giveup\r\n\
+\r\n\
+\"{setup}\" /S\r\n\
+if errorlevel 1 goto giveup\r\n\
+\r\n\
+start \"\" \"{current}\"\r\n\
+rd /s /q \"{temp}\" >nul 2>&1\r\n\
+del \"%~f0\" >nul 2>&1\r\n\
+exit /b 0\r\n\
+\r\n\
+:giveup\r\n\
+if exist \"{current}.old\" move /Y \"{current}.old\" \"{current}\" >nul 2>&1\r\n\
+exit /b 1\r\n"
+    )
+}
 /// Скачивает обновление и запускает отложенную установку.
 ///
 /// Возвращает сообщение для пользователя. В отладочной сборке отказывает,
@@ -550,17 +596,21 @@ pub async fn perform_update(
     mut on_progress: impl FnMut(u8),
 ) -> Result<String, String> {
     if cfg!(debug_assertions) {
-        log::warn!("perform_update вызван вне собранного приложения — отказ");
+        log::warn!("perform_update вызван вне собранной версии приложения — отказ");
         return Err("Обновление доступно только в собранной версии приложения.".to_owned());
     }
 
     let temp_dir = create_temp_dir().map_err(|e| format!("не удалось создать временный каталог: {e}"))?;
-    let new_exe = temp_dir.join(
-        current_exe
-            .file_name()
-            .map(|name| name.to_owned())
-            .unwrap_or_else(|| std::ffi::OsString::from("MusicTools_new.exe")),
-    );
+    let new_exe = if info.installer {
+        temp_dir.join("setup.exe")
+    } else {
+        temp_dir.join(
+            current_exe
+                .file_name()
+                .map(|name| name.to_owned())
+                .unwrap_or_else(|| std::ffi::OsString::from("MusicTools_new.exe")),
+        )
+    };
 
     if let Err(e) = download_update(info, &new_exe, &mut on_progress).await {
         remove_dir_quietly(&temp_dir);
@@ -568,7 +618,11 @@ pub async fn perform_update(
     }
 
     let script_path = temp_dir.join("apply_update.bat");
-    let script = build_update_script(current_exe, &new_exe, &temp_dir);
+    let script = if info.installer {
+        build_installer_script(current_exe, &new_exe, &temp_dir)
+    } else {
+        build_update_script(current_exe, &new_exe, &temp_dir)
+    };
     if let Err(e) = std::fs::write(&script_path, script) {
         remove_dir_quietly(&temp_dir);
         return Err(format!("не удалось записать скрипт обновления: {e}"));
@@ -710,6 +764,21 @@ mod tests {
         );
         assert!(script.contains("move /Y \"C:/Apps/Music Tools.exe\""));
         assert!(script.contains("start \"\" \"C:/Apps/Music Tools.exe\""));
+        assert!(script.contains(":giveup"));
+    }
+
+    #[test]
+    fn installer_script_runs_setup_silently_and_restarts() {
+        let script = build_installer_script(
+            Path::new("C:/Apps/Music Tools.exe"),
+            Path::new("C:/Temp/update/setup.exe"),
+            Path::new("C:/Temp/update"),
+        );
+        assert!(script.contains("\"C:/Temp/update/setup.exe\" /S"));
+        assert!(script.contains("start \"\" \"C:/Apps/Music Tools.exe\""));
+        // exe отдаётся установщику в исходном виде: после проверки блокировки
+        // файл возвращается на место.
+        assert!(script.contains("move /Y \"C:/Apps/Music Tools.exe.old\" \"C:/Apps/Music Tools.exe\""));
         assert!(script.contains(":giveup"));
     }
 

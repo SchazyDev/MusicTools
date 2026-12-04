@@ -43,7 +43,14 @@ def canonical_manifest_bytes(manifest: dict) -> bytes:
     ).encode("utf-8")
 
 
-def build_manifest(version: str, file_path: str, url: str, notes: str, channel: str) -> dict:
+def build_manifest(
+    version: str,
+    file_path: str,
+    url: str,
+    notes: str,
+    channel: str,
+    payload: str = "exe",
+) -> dict:
     version = version.strip().lstrip("vV")
     if not version:
         raise ValueError("Версия не может быть пустой")
@@ -51,17 +58,20 @@ def build_manifest(version: str, file_path: str, url: str, notes: str, channel: 
     if not os.path.isfile(file_path):
         raise FileNotFoundError(f"Файл не найден: {file_path}")
 
+    platform = {
+        "url": url,
+        "sha256": sha256_of(file_path),
+        "size": os.path.getsize(file_path),
+    }
+    # «installer» — обновление ставится установщиком: он меняет и resources.
+    if payload == "installer":
+        platform["payload"] = "installer"
+
     return {
         "version": version,
         "channel": channel,
         "notes": notes,
-        "platforms": {
-            PLATFORM_KEY: {
-                "url": url,
-                "sha256": sha256_of(file_path),
-                "size": os.path.getsize(file_path),
-            }
-        },
+        "platforms": {PLATFORM_KEY: platform},
     }
 
 
@@ -147,6 +157,12 @@ def main(argv=None) -> int:
     parser.add_argument("--url", help="Прямая ссылка на этот файл в релизе")
     parser.add_argument("--notes", default="", help="Краткое описание изменений")
     parser.add_argument("--channel", default="stable", help="Канал обновлений (по умолчанию stable)")
+    parser.add_argument(
+        "--payload",
+        choices=("exe", "installer"),
+        default="exe",
+        help="exe — замена бинарника; installer — установщик (обновляет и resources)",
+    )
     parser.add_argument("--key", help="Путь к приватному ключу Ed25519 (seed base64)")
     parser.add_argument("--no-sign", action="store_true", help="Выпустить НЕподписанный манифест")
     parser.add_argument("--verify", metavar="MANIFEST", help="Проверить подпись существующего манифеста")
@@ -171,7 +187,9 @@ def main(argv=None) -> int:
         return 1
 
     try:
-        manifest = build_manifest(args.version, args.file, args.url, args.notes, args.channel)
+        manifest = build_manifest(
+            args.version, args.file, args.url, args.notes, args.channel, args.payload
+        )
         if args.no_sign:
             print(
                 "\nВНИМАНИЕ: манифест НЕ подписан. Такой релиз НЕ будет предложен\n"
