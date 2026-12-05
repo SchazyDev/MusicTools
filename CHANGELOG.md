@@ -5,6 +5,24 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии следуют [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [2.6.1] - 2026-12-05
+
+### Изменено
+
+- Установщик заметно меньше: встроенный Python-движок обрезан с 1,4 ГБ до
+  509 МБ (убраны заголовки, импортные библиотеки `.lib` и пакеты, нужные
+  только для сборки torch), а `ffmpeg.exe` собран заново под аудио — 22,5 МБ
+  вместо 139 МБ, без видео-кодеков.
+- Обновление со старых версий удаляет файлы движка, которых нет в новом
+  установщике: без этого они оставались бы на диске и экономии не было.
+
+### Важно
+
+- Качество не изменилось: те же кодеки (LAME, libvorbis, FLAC), те же модели
+  Demucs без квантизации, BPM и тональность считаются как прежде.
+- Видео не перекодируется — оно скачивается и склеивается как есть
+  (`-c copy`), звук из видео извлекается как раньше.
+
 ## [2.6.0] - 2026-12-04
 
 ### Добавлено
@@ -408,7 +426,9 @@
 - Автозапуск вместе с Windows.
 - Автообновление через GitHub Releases.
 
-[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.5.2...HEAD
+[Unreleased]: https://github.com/SchazyDev/MusicTools/compare/v2.6.1...HEAD
+[2.6.1]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.6.1
+[2.6.0]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.6.0
 [2.5.2]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.5.2
 [2.5.1]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.5.1
 [2.5.0]: https://github.com/SchazyDev/MusicTools/releases/tag/v2.5.0
