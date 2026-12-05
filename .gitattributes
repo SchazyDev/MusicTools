@@ -2,3 +2,6 @@
 # scripts/prepare_sidecars.py и они игнорируются через .gitignore.
 # LFS-правило для *.exe убрано: оно не нужно и создавало риск, что 140-МБ
 # бинарник попадёт в историю указателем LFS.
+
+# Docker-сборка ffmpeg выполняется в Linux: CRLF ломает shebang и Dockerfile.
+scripts/ffmpeg/* text eol=lf

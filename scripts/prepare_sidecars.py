@@ -122,6 +122,7 @@ def prepare_ffmpeg(force: bool) -> bool:
         return True
 
     candidates = [
+        REPO_ROOT / "build" / "ffmpeg" / "out" / "ffmpeg.exe",
         REPO_ROOT / "ffmpeg.exe",
         Path(shutil.which("ffmpeg") or ""),
     ]
@@ -132,8 +133,8 @@ def prepare_ffmpeg(force: bool) -> bool:
             return True
 
     print(
-        "ffmpeg: не найден. Положите ffmpeg.exe в корень репозитория "
-        "или установите его в PATH.",
+        "ffmpeg: не найден. Соберите минимальный через scripts/ffmpeg, "
+        "положите ffmpeg.exe в корень репозитория или установите его в PATH.",
         file=sys.stderr,
     )
     return False

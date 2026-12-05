@@ -18,6 +18,8 @@
   `tauri.conf.json`).
 - Python 3.13 — только для скриптов подготовки (`prepare_sidecars.py`,
   `make_manifest.py`) и тестов Python-ветки.
+- Docker Desktop — только для пересборки минимального `ffmpeg.exe`
+  (`scripts/ffmpeg`).
 
 Git LFS не нужен: тяжёлые бинарники в репозитории не хранятся.
 
@@ -30,7 +32,7 @@ Git LFS не нужен: тяжёлые бинарники в репозитор
 
 ```powershell
 npm run sidecars            # yt-dlp.exe, ffmpeg.exe, файлы движка
-npm run engine              # встроенный Python 3.11 с yt-dlp (~90 МБ)
+npm run engine              # встроенный Python 3.11 с torch и Demucs
 npm run sidecars:check      # что готово, чего нет
 npm run engine:check
 ```
@@ -46,9 +48,36 @@ npm run engine:check
 нет wheel-ассета, только `yt-dlp.exe` и архивы.
 
 `prepare_engine_runtime.py` собирает из `python-build-standalone` архив Python
-3.11 с `yt-dlp`, `requests`, `certifi` и другими зависимостями. Архив
-распаковывается в `src-tauri/resources/python`, пользователю Python не нужен.
-При распаковке отбрасываются отладочные символы (`.pdb`), Tcl/Tk и тесты.
+3.11 с `yt-dlp`, `requests`, `certifi`, `numpy`, `torch`, `torchaudio` и
+`demucs`. Архив распаковывается в `src-tauri/resources/python`, пользователю
+Python не нужен. При распаковке отбрасываются отладочные символы (`.pdb`),
+Tcl/Tk и тесты.
+
+После установки пакетов скрипт обрезает рантайм: удаляет `torch/lib/*.lib`
+(импортные библиотеки для линковки C++-расширений, рантайму нужны только
+`.dll`), `torch/include`, `torch/share` и пакеты `sympy`, `networkx`,
+`mpmath`, `pip`, которые нужны только для сборки. Встроенный Python с torch
+после обрезки занимает около 510 МБ вместо 1,4 ГБ. Повторить обрезку без
+пересборки: `python scripts/prepare_engine_runtime.py --prune-only`.
+
+## Минимальный ffmpeg
+
+`ffmpeg.exe` в ресурсах — минимальная сборка (~22,5 МБ вместо ~139 МБ):
+все нативные аудио-декодеры и контейнеры, кодирование `libmp3lame`,
+`libvorbis`, `flac`, `pcm_*`, `aac`; без видео-библиотек (x264/x265/av1/vpx)
+и лишних фильтров. HTTPS/HLS работают через schannel.
+
+```powershell
+docker build --output type=local,dest=build/ffmpeg scripts/ffmpeg
+copy build\ffmpeg\out\ffmpeg.exe ffmpeg.exe
+copy build\ffmpeg\out\ffmpeg.exe src-tauri\resources\ffmpeg.exe
+```
+
+Нужен Docker Desktop; на 20 ядрах сборка занимает около 4 минут. Проверено:
+mp3, wav 16/24/32, flac 16/24, ogg, аудио из mp4/mkv/webm/avi/flv,
+`-c copy` и HTTPS/HLS.
+Полная сборка не нужна; если понадобится новый кодек — добавить его в
+`scripts/ffmpeg/build.sh` и пересобрать.
 
 Всё это попадает в установщик (`bundle.resources`); сборка отказывается
 собирать установщик без файлов: `beforeBuildCommand` запускает

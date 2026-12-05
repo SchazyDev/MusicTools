@@ -2,7 +2,9 @@
 
 import importlib.util
 import shutil
+import struct
 import subprocess
+import wave
 from pathlib import Path
 
 import pytest
@@ -34,21 +36,26 @@ FIELDS = {
 
 @pytest.fixture(scope="module")
 def samples(tmp_path_factory):
-    """Пустые файлы нужных форматов: создаёт ffmpeg, если он есть."""
+    """Короткие файлы нужных форматов: тишина из wave, перекодирование ffmpeg."""
     ffmpeg = shutil.which("ffmpeg") or str(ROOT / "src-tauri" / "resources" / "ffmpeg.exe")
     directory = tmp_path_factory.mktemp("tags")
+    source = directory / "source.wav"
+    with wave.open(str(source), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(44100)
+        handle.writeframes(struct.pack("<h", 0) * 22050)
     files = {}
     for name in ("a.mp3", "a.flac", "a.ogg", "a.m4a"):
         target = directory / name
         result = subprocess.run(
-            [ffmpeg, "-nostdin", "-v", "error", "-f", "lavfi",
-             "-i", "anullsrc=r=44100:cl=mono", "-t", "0.5", "-y", str(target)],
+            [ffmpeg, "-nostdin", "-v", "error", "-i", str(source), "-y", str(target)],
             capture_output=True,
         )
         if result.returncode == 0:
             files[name] = target
-    if not files:
-        pytest.skip("ffmpeg не найден")
+    if len(files) != 4:
+        pytest.skip(f"ffmpeg не создал все форматы: {sorted(files)}")
     return files
 
 

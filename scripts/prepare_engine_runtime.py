@@ -8,9 +8,10 @@
 
 Использование:
 
-    python scripts/prepare_engine_runtime.py            # сборка (нужен сеть)
-    python scripts/prepare_engine_runtime.py --check    # только проверить
-    python scripts/prepare_engine_runtime.py --force    # пересобрать
+    python scripts/prepare_engine_runtime.py              # сборка (нужен сеть)
+    python scripts/prepare_engine_runtime.py --check      # только проверить
+    python scripts/prepare_engine_runtime.py --force      # пересобрать
+    python scripts/prepare_engine_runtime.py --prune-only # облегчить готовый рантайм
 
 Почему провайдер сайта может сломать `yt_dlp`: при удалении репозитория
 `yt-dlp/yt-dlp` пакет на PyPI тоже становится недоступен. Поэтому `yt_dlp`
@@ -123,6 +124,32 @@ def prune(runtime: Path) -> None:
             path.unlink()
 
 
+#: Пакеты, которые приходят как зависимости torch, но движку не нужны.
+#: Проверено запуском Demucs: импорт torch/torchaudio/demucs и разделение
+#: файла работают без них. `torchgen`, `torch/testing` и `torch/_inductor`
+#: удалять нельзя — их импортирует сам torch.
+PACKAGE_PRUNE_DIRS = ("sympy", "networkx", "mpmath", "pip")
+
+
+def prune_packages(runtime: Path) -> None:
+    """Убирает из site-packages то, что нужно только для сборки C++-расширений.
+
+    `torch/lib/*.lib` — импортные библиотеки для линковки; рантайму нужны
+    только `.dll`. Без этой чистки torch с зависимостями занимает больше
+    гигабайта, а после — около 350 МБ.
+    """
+    site = runtime / "Lib" / "site-packages"
+    torch = site / "torch"
+    for name in ("include", "share", "test"):
+        shutil.rmtree(torch / name, ignore_errors=True)
+    for pattern in ("*.lib", "*.pdb"):
+        for path in (torch / "lib").glob(pattern):
+            path.unlink()
+    (torch / "bin" / "protoc.exe").unlink(missing_ok=True)
+    for name in PACKAGE_PRUNE_DIRS:
+        shutil.rmtree(site / name, ignore_errors=True)
+
+
 def install_packages() -> None:
     """Ставит `yt-dlp` и зависимости внутри архива, не касаясь системного Python."""
     env = dict(
@@ -166,6 +193,7 @@ def build() -> int:
 
     log("ставлю yt-dlp и зависимости")
     install_packages()
+    prune_packages(RUNTIME_DIR)
     RUNTIME_MARKER.write_text(url + "\n", encoding="utf-8")
 
     # Веса Demucs нужны установщику: скачивать модель при первом запуске нельзя.
@@ -182,7 +210,7 @@ def build() -> int:
     return check()
 
 
-def check() -> int:
+def check(deep: bool = False) -> int:
     python = RUNTIME_DIR / "python.exe"
     if not python.is_file() or not RUNTIME_MARKER.is_file():
         print(f"встроенный Python: отсутствует ({RUNTIME_DIR})", file=sys.stderr)
@@ -200,6 +228,18 @@ def check() -> int:
         print(f"встроенный Python: yt_dlp не импортируется: {probe.stderr.strip()}", file=sys.stderr)
         return 1
 
+    if deep:
+        stems = subprocess.run(
+            [str(python), "-c", "import torch, torchaudio, demucs"],
+            capture_output=True,
+            text=True,
+            cwd=RUNTIME_DIR,
+            env=dict(os.environ, PYTHONUTF8="1"),
+        )
+        if stems.returncode != 0:
+            print(f"встроенный Python: Demucs не импортируется: {stems.stderr.strip()}", file=sys.stderr)
+            return 1
+
     size = sum(path.stat().st_size for path in RUNTIME_DIR.rglob("*") if path.is_file())
     print(f"встроенный Python: {version.stdout.strip()}, yt-dlp {probe.stdout.strip()}, "
           f"{size / 1024 / 1024:.1f} МБ")
@@ -210,10 +250,18 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Собрать встроенный Python для движка Music Tools")
     parser.add_argument("--check", action="store_true", help="только проверить готовность")
     parser.add_argument("--force", action="store_true", help="пересобрать поверх существующей копии")
+    parser.add_argument("--prune-only", action="store_true", help="облегчить уже собранный рантайм")
     args = parser.parse_args(argv)
 
     if args.check:
         return check()
+    if args.prune_only:
+        if not RUNTIME_DIR.is_dir():
+            print(f"встроенный Python: отсутствует ({RUNTIME_DIR})", file=sys.stderr)
+            return 1
+        prune(RUNTIME_DIR)
+        prune_packages(RUNTIME_DIR)
+        return check(deep=True)
     if RUNTIME_MARKER.is_file() and not args.force:
         return check()
     return build()
